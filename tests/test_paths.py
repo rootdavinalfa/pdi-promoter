@@ -79,14 +79,67 @@ class HelpersTest(helpers.TempDirTest):
         self.assertEqual(path, self.tmp / "a.ktr")
         self.assertEqual(path.read_bytes(), b"x")
 
-    def test_have_tk_matches_this_host(self):
+    def test_have_tk_true_means_a_root_really_works(self):
         self.assertIsInstance(helpers.have_tk(), bool)
-
-    def test_require_tk_passes_when_tk_works(self):
+        if not helpers.have_tk():
+            self.skipTest("Tk unavailable on this host")
+        import tkinter
+        root = tkinter.Tk()
         try:
-            helpers.require_tk()
-        except unittest.SkipTest as exc:
-            self.assertIn("fix:", str(exc))
+            root.withdraw()
+            self.assertEqual(root.winfo_exists(), 1)
+        finally:
+            root.destroy()
+
+    def test_require_tk_skips_with_install_hint_when_tk_missing(self):
+        with mock.patch.object(helpers, "have_tk", return_value=False):
+            with self.assertRaises(unittest.SkipTest) as cm:
+                helpers.require_tk()
+        message = str(cm.exception)
+        self.assertIn("fix:", message)
+        self.assertTrue(
+            "brew install python-tk" in message or "apt install python3-tk" in message,
+            "skip message must name the platform install command: %r" % message)
+
+
+class FixtureSafetyTest(unittest.TestCase):
+    """The target block is copied into the output byte-for-byte; the source's is replaced."""
+
+    @staticmethod
+    def _decoded(data):
+        return ET.tostring(ET.fromstring(data), encoding="unicode")
+
+    def test_target_fixtures_carry_no_forbid_pattern(self):
+        # A forbid pattern in a target block survives promotion verbatim, so the
+        # leak gate would report dev_leak and block a correct run.
+        targets = [
+            fixtures.connection_block("DB_Cinnamon", host="10.23.20.230"),
+            fixtures.trans_xml(connections=(("DB_Cinnamon", "10.23.20.230"),)),
+            fixtures.job_xml(connections=(("DB_Cinnamon", "10.23.20.230"),)),
+            fixtures.repo_xml(
+                transformations=[fixtures.trans_xml(connections=(("DB_Cinnamon", "10.23.20.230"),))],
+                jobs=[fixtures.job_xml(connections=(("DB_Cinnamon", "10.23.20.230"),))]),
+        ]
+        for data in targets:
+            text = self._decoded(data)
+            for pattern in paths.DEFAULT_FORBID_PATTERNS:
+                self.assertNotIn(
+                    pattern, text,
+                    "target fixture carries forbid pattern %r; its bytes are copied "
+                    "into the output, so the leak gate would block a correct run: %s"
+                    % (pattern, text))
+
+    def test_source_fixture_names_the_dev_host_on_purpose(self):
+        # Intentional: 10.23.30.74 is the dev host the leak gate exists to catch
+        # surviving promotion. The source definition block is replaced wholesale.
+        data = fixtures.trans_xml(connections=(("DB_Cinnamon_Dev", "10.23.30.74"),))
+        self.assertIn("10.23.30.74", self._decoded(data))
+
+    def test_connection_block_is_one_well_formed_connection(self):
+        block = fixtures.connection_block("X")
+        root = ET.fromstring(block)
+        self.assertEqual(root.tag, "connection")
+        self.assertEqual(root.findtext("name"), "X")
 
 
 class ModelTest(unittest.TestCase):

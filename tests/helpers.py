@@ -44,6 +44,7 @@ def _tk_reason():
 def have_tk() -> bool:
     return _tk_reason() is None
 
+
 def _install_hint() -> str:
     if platform.system() == "Darwin":
         return "brew install python-tk@3.15 (Homebrew python omits tkinter)"
@@ -51,6 +52,6 @@ def _install_hint() -> str:
 
 
 def require_tk() -> None:
-    reason = _tk_reason()
-    if reason is not None:
-        raise unittest.SkipTest("%s; fix: %s" % (reason, _install_hint()))
+    if have_tk():
+        return
+    raise unittest.SkipTest("%s; fix: %s" % (_tk_reason() or "Tk unavailable", _install_hint()))
