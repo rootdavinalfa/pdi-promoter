@@ -55,3 +55,39 @@ def require_tk() -> None:
     if have_tk():
         return
     raise unittest.SkipTest("%s; fix: %s" % (_tk_reason() or "Tk unavailable", _install_hint()))
+
+
+# These factories import their module inside the function, so importing this
+# module never pulls one that a later task has not created yet.
+# Target fixtures pass the prod host explicitly: connection_block's default is
+# the dev host, which the leak gate forbids in anything built from a target.
+
+
+def make_doc(tmp, mode="single", connections=(("DB_Cinnamon_Dev", "10.23.30.74"),),
+             steps=(), name="T1", **kw):
+    from pdi_promoter import document
+    from tests import fixtures
+
+    if mode == "repository":
+        data = fixtures.repo_xml(transformations=[
+            fixtures.trans_xml(name=name, connections=connections, steps=steps, **kw)])
+        return document.load_source(fixtures.write(tmp, "repo.xml", data), mode)
+    data = fixtures.trans_xml(name=name, connections=connections, steps=steps, **kw)
+    return document.load_source(fixtures.write(tmp, "%s.xml" % name, data), mode)
+
+
+def make_target(tmp, connections=(("DB_Cinnamon", "10.23.20.230"),), name="TT"):
+    from pdi_promoter import targetdict
+
+    return targetdict.load_target(make_target_file(tmp, connections=connections, name=name))
+
+
+def make_target_file(tmp, connections=(("DB_Cinnamon", "10.23.20.230"),), name="TT", mode="single"):
+    from tests import fixtures
+
+    if mode == "repository":
+        data = fixtures.repo_xml(transformations=[
+            fixtures.trans_xml(name=name, connections=connections)])
+    else:
+        data = fixtures.trans_xml(name=name, connections=connections)
+    return fixtures.write(tmp, "%s.xml" % name, data)
