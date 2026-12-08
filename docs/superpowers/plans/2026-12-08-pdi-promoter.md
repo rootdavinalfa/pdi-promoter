@@ -6,7 +6,7 @@
 
 **Architecture:** All XML work is byte-offset splicing. `xmlscan.py` walks the document once with `pyexpat`, recording byte ranges for artifacts, connection definitions, reference leaves, steps, and selected fields; nothing is ever reserialized, so CDATA, entities, CRLF, and the XML declaration survive untouched. `rewrite.py` turns a mapping plus target connection blocks into a sorted splice list, streams the output through one sequential copy, and proves by byte comparison that every difference falls inside a splice. A thin `flow.py` facade (`load_inputs → prepare_run → write_products`) is the only API the Tkinter screens call, so both modes share one code path and the engine is testable headless.
 
-**Tech Stack:** Python 3.8+ standard library only — `pyexpat`, `tkinter`/`ttk`, `json`, `hashlib`, `difflib`, `zipfile`, `unittest`. No runtime and no dev dependencies; no `pip install` on any host.
+**Tech Stack:** Python standard library only — `pyexpat`, `tkinter`/`ttk`, `json`, `hashlib`, `difflib`, `zipfile`, `unittest`. No runtime and no dev dependencies; no `pip install` on any host. Development happens inside the existing `.venv` (Python 3.15.2, Tk 9.1); the shipped code still targets 3.8+.
 
 **Spec:** `PRD.md` (Draft v2.1, GUI, two modes). Phase 2 (PyInstaller, run history, selective promotion) and Phase 3 (PUC scheduler REST) are **out of scope** for this plan.
 
@@ -16,10 +16,15 @@
 
 Every task below implicitly includes these. Copy values verbatim from the PRD.
 
-- Python 3.8+ standard library only. `python3 -m unittest discover -s tests` must pass with no network and no installed packages.
+- **Every command in this plan runs as `.venv/bin/python`** (or `.venv\Scripts\python.exe` on Windows), never bare `python3`. The venv is Python 3.15.2 with Tk 9.1. If a task's agent sees `ModuleNotFoundError` for an installed module, it is running outside the venv — fix the interpreter, not the code.
+- **tkinter prerequisite (macOS + Homebrew).** Homebrew's `python@3.x` does not bundle tkinter; it lives in a separate formula. On this machine `.venv` is 3.15.2 and required `brew install python-tk@3.15` (installed, verified: `import tkinter` → Tk 9.1, Tk root creates and destroys). A fresh clone on macOS needs the same one-line install before any GUI task. Linux distros need `python3-tk` from the package manager. The engine tests never import tkinter, so a broken Tk only blocks Task 14 onward.
+- Python 3.8+ compatible source, standard library only. `.venv/bin/python -m unittest discover -s tests` must pass with no network and no installed packages.
+- The 3.8 floor is enforced by discipline plus one cheap mechanical check, because this machine has no 3.8 interpreter to run: after the suite passes on 3.15, run `.venv/bin/python -c "import ast,pathlib,sys; [ast.parse(p.read_text(encoding='utf-8'), feature_version=(3,8)) for p in pathlib.Path('pdi_promoter').rglob('*.py')]"` — a 3.8 syntax error fails it. Verified working: `ast.parse(..., feature_version=(3,8))` accepts the plan's style and rejects 3.10+ syntax.
 - `from __future__ import annotations` at the top of every module. No `X | Y` in runtime expressions (3.8 compatibility), only in annotations.
 - UTF-8 in and out. XML declaration, line endings, CDATA, entity escaping, attribute order, and comment/PI content byte-identical everywhere a splice does not land.
 - Never a password, `Encrypted ...` string, or credential in a log line, the clipboard, `promotion_report.json`, or an exception message.
+- Timestamps are `datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")`. `datetime.utcnow()` is deprecated in 3.12+ and **raises** under `-W error` while warning in 3.15, and it returns a naive string that sorts wrong against the operator's local clock. Format once in `pdi_promoter/report.py` as `now_iso() -> str`, and reuse it for the report, the log pane, the XLSX `Summary` sheet, and the keep-both filename.
+- `import tkinter as tk` and `from tkinter import ttk, filedialog, font, messagebox`. A bare `import ttk` is never correct and fails on 3.15.
 - Atomic writes only: temp file in the destination directory, then `os.replace()`. A failed run leaves prior `build/` contents intact.
 - Never write into `work/source` or `work/target`.
 - Perf: single artifact ≤ 10 MB in < 1 s; the 67 MB / 787-artifact sample export in < 30 s.
@@ -44,7 +49,7 @@ Inputs and conditions the PRD implies but no single requirement states, ordered 
 
 These are settled here so tasks do not guess. Change one and every dependent task changes with it.
 
-1. **Test runner is `unittest`.** The PRD promises a zero-install host; pytest is not installed here. `python3 -m unittest` always exists.
+1. **Test runner is `unittest`.** The PRD promises a zero-install host; pytest is not installed in `.venv` and must not be added. `.venv/bin/python -m unittest` always exists.
 2. **Config home is `~/.pdi-promoter`** on every OS, holding both `settings.json` and `profiles/`. `PDI_PROMOTER_HOME` overrides it for tests.
 3. **Artifact identity is `(kind, directory, name)`.** The sample has 8 `(name, directory)` pairs shared by a job and a transformation, so name+directory alone collides. Duplicate `(name, directory)` across kinds is a warning, not an error.
 4. **Identity mapping is implicit.** A source connection whose name exactly exists in the target dictionary maps to itself even without a profile rule; the definition block is still replaced by the target block so credentials come from Target. The Unmapped gate follows the PRD text literally: "no rule **and** no matching Target name".
@@ -57,6 +62,7 @@ These are settled here so tasks do not guess. Change one and every dependent tas
 11. **Repository memory ceiling is 512 MB of input bytes**; above that the run fails with a size message instead of risking a partial product. The document is held as one `bytes` copy and the output is streamed, so peak RSS is about 1.1× the input, never input + output.
 12. **Start timer is copied field-by-field, not as a whole entry.** The target's `SPECIAL` start entry supplies `repeat, schedulerType, intervalSeconds, intervalMinutes, hour, minutes, weekDay, DayOfMonth`; the source entry keeps its `name, xloc, yloc, draw, nr`. Replacing the whole entry would move the operator's layout for no reason.
 13. **Reason labels are part of the contract:** `exact`, `variant`, `fuzzy`, `ambiguous`, `unmapped`, `stub`, `orphan`.
+14. **Tk 9.1, not 8.6.** The venv links Tk 9.1.0 (Homebrew `tcl-tk` 9.1). Every widget the GUI uses is verified working on it: `Treeview` (incl. `bbox` and tags), `Notebook`, `Combobox` (readonly and editable), `Progressbar`, `Text` tags, `after`/`after_cancel`, clipboard, `tkraise`, `PanedWindow`, `LabelFrame`, `font.nametofont`. Two Tk 9 rules follow: never pass a `float` where a pixel/row integer is expected, and do not rely on Tk 8.6's permissive option names — the option must exist in `ttk` or it raises at widget creation, which `helpers.have_tk()` will surface as a failing GUI test rather than a silent skip.
 
 ---
 
@@ -72,7 +78,7 @@ These are settled here so tasks do not guess. Change one and every dependent tas
 
 ## Execution Topology (parallel agents + worktrees)
 
-Tasks are partitioned so parallel agents edit **disjoint files**. Each parallel task runs in its own worktree created with `tools.opencode.worktree_create`; the agent gets the absolute worktree path and runs `python3 -m unittest discover -s tests` inside it. Merge back to `main` in task order (`git merge --no-ff task-N`) as soon as a wave's tests pass; do not let a worktree drift past two waves.
+Tasks are partitioned so parallel agents edit **disjoint files**. Each parallel task runs in its own worktree created with `tools.opencode.worktree_create`; the agent gets the absolute worktree path and runs `.venv/bin/python -m unittest discover -s tests` inside it. Merge back to `main` in task order (`git merge --no-ff task-N`) as soon as a wave's tests pass; do not let a worktree drift past two waves.
 
 | Wave | Tasks | Agents | Why it can run concurrently |
 | --- | --- | --- | --- |
@@ -142,7 +148,7 @@ Rules for every dispatched agent: never touch another task's files, never change
 - Every test snippet is a method body inside `helpers.TempDirTest`, which provides `self.tmp: Path` (fresh `mkdtemp`, removed on `tearDown`).
 - In snippets, `tmp` means `self.tmp`; `write(tmp, name, data)` means `fixtures.write(tmp, name, data)`; `helpers.have_tk()` guards GUI tests.
 - Objects named `doc`, `target`, `plan`, `model`, `inv`, `run`, `repo_doc`, `src`, `tgt` come from `helpers.make_doc(...)`, `helpers.make_target(...)`, `rewrite.plan_document(...)`, `diff.DiffModel.build(...)`, `introspection.build_inventory(...)`, `repository.prepare_repository(...)` — the enclosing test builds them in its first lines. Snippets that already show their construction are the full test.
-- `pytest` never appears; `unittest` only. GUI tests import `tkinter` at the top of the test module; on a headless host the import itself can fail, so wrap it: `try: import tkinter as tk` / `except ImportError: tk = None` and let `helpers.have_tk()` return `False` when `tk is None`.
+- `pytest` never appears; `unittest` only. GUI tests import `tkinter` at the top of the test module; on a host without it the import itself can fail, so wrap it: `try: import tkinter as tk` / `except ImportError: tk = None`. `helpers.have_tk()` returns `False` when `tk is None` **or** when creating a `Tk()` root raises (no display). Its message names the fix (`brew install python-tk@3.15` / `apt install python3-tk`) so a skip is never mistaken for a pass — before merging any GUI task, whoever merges checks the GUI test actually **ran**, not skipped.
 
 ---
 
@@ -153,6 +159,7 @@ Rules for every dispatched agent: never touch another task's files, never change
 - Create: `tests/__init__.py`, `tests/fixtures.py`, `tests/helpers.py`, `tests/test_paths.py`
 - Create: `README.md`
 - Modify: `build/.gitignore` (add `*.json`)
+- Modify: `.gitignore` (add `.venv/`; it is currently only ignored by the venv's own inner `.gitignore`, which a recreate can lose)
 
 **Interfaces:**
 - Consumes: nothing.
@@ -184,7 +191,8 @@ Rules for every dispatched agent: never touch another task's files, never change
   # helpers.py  -- every test class in this plan extends helpers.TempDirTest
   class TempDirTest(unittest.TestCase):
       tmp: Path                                   # fresh mkdtemp, removed on cleanup
-  def have_tk() -> bool                           # True when tkinter imports and a display is usable
+  def have_tk() -> bool                           # True only when tkinter imports AND a Tk root can be created
+  def require_tk() -> None                        # raises unittest.SkipTest with the install hint for this platform
   ```
   `helpers.make_doc` / `make_target` / `make_target_file` are added in Task 3, and `helpers.make_run` in Task 13, each inside the single task that owns that wave. Every factory imports its module **inside the function** so importing `tests.helpers` never pulls a module that does not exist yet.
 
@@ -196,7 +204,16 @@ Rules for every dispatched agent: never touch another task's files, never change
   def make_run(tmp, mapping=None, mode="single") -> flow.PreparedRun                                                              # Task 13
   ```
 
-- [ ] **Step 1: Write the failing tests**
+- [ ] **Step 1: Verify the interpreter and Tk before writing anything**
+
+```bash
+.venv/bin/python -VV                      # expect 3.15.2 on this machine
+.venv/bin/python -c "import tkinter; print('Tk', tkinter.TkVersion)"
+.venv/bin/python -c "import tkinter; r=tkinter.Tk(); r.withdraw(); r.destroy(); print('Tk root OK')"
+```
+Expected here: `3.15.2`, `Tk 9.1`, `Tk root OK`. If the `tkinter` import fails, stop and install it — do not start coding around it: `brew install python-tk@3.15` on macOS (already done on this machine), `sudo apt install python3-tk` on Debian/Ubuntu. If `.venv/bin/python` does not exist, the venv was deleted; recreate with `python3 -m venv .venv` and re-check.
+
+- [ ] **Step 2: Write the failing tests**
 
 ```python
 # tests/test_paths.py
@@ -216,23 +233,23 @@ class PathsTest(unittest.TestCase):
         self.assertEqual(ET.fromstring(fixtures.repo_xml()).tag, "repository")
 ```
 
-- [ ] **Step 2: Run to verify it fails**
+- [ ] **Step 3: Run to verify it fails**
 
-Run: `python3 -m unittest tests.test_paths -v`
+Run: `.venv/bin/python -m unittest tests.test_paths -v`
 Expected: `ModuleNotFoundError: No module named 'pdi_promoter'`
 
-- [ ] **Step 3: Implement the modules**
+- [ ] **Step 4: Implement the modules**
 
 `__main__.py` is `from pdi_promoter.gui.app import main; raise SystemExit(main())` (the import lands in Task 14; until then it fails loudly, which is correct). Fixture builders write minimal but structurally real Pentaho XML: job metadata as direct children, transformation metadata under `<info>`, `<entries>`/`<hops>` for jobs, `<step>` list for transformations. `trans_xml(..., cdata=True)` wraps its `<sql>` in `<![CDATA[...]]>`; `crlf=True` joins with `\r\n`.
 
-- [ ] **Step 4: Run tests**
+- [ ] **Step 5: Run tests**
 
-Run: `python3 -m unittest tests.test_paths -v` → PASS. Then `python3 -m unittest discover -s tests` → PASS.
+Run: `.venv/bin/python -m unittest tests.test_paths -v` → PASS. Then `.venv/bin/python -m unittest discover -s tests` → PASS.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
-git add pdi_promoter tests README.md build/.gitignore
+git add pdi_promoter tests README.md build/.gitignore .gitignore
 git commit -m "chore: scaffold package, paths, model, test fixtures"
 ```
 
@@ -316,7 +333,7 @@ class ScanTest(unittest.TestCase):
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `python3 -m unittest tests.test_xmlscan -v`
+Run: `.venv/bin/python -m unittest tests.test_xmlscan -v`
 Expected: import error.
 
 - [ ] **Step 3: Implement `scan`**
@@ -325,8 +342,8 @@ Keep one stack of `(tag, depth, record_index_or_None, text_parts)`. Record only 
 
 - [ ] **Step 4: Run tests and the sample timing check**
 
-Run: `python3 -m unittest tests.test_xmlscan -v` → PASS.
-Run: `python3 -c "import time,pathlib,pdi_promoter.xmlscan as x; d=pathlib.Path('work/source/dev_export_repository.xml').read_bytes(); t=time.time(); r=x.scan(d, True); print(len(r.artifacts), len(r.connections), len(r.steps), round(time.time()-t,2))"`
+Run: `.venv/bin/python -m unittest tests.test_xmlscan -v` → PASS.
+Run: `.venv/bin/python -c "import time,pathlib,pdi_promoter.xmlscan as x; d=pathlib.Path('work/source/dev_export_repository.xml').read_bytes(); t=time.time(); r=x.scan(d, True); print(len(r.artifacts), len(r.connections), len(r.steps), round(time.time()-t,2))"`
 Expected: `787 7000 8307` (or 7153 steps + 1154 entries summed as 8307) and under 2.5 s. Skip when the sample is absent.
 
 - [ ] **Step 5: Commit**
@@ -416,7 +433,7 @@ class DocumentTest(unittest.TestCase):
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `python3 -m unittest tests.test_document -v` → import error.
+Run: `.venv/bin/python -m unittest tests.test_document -v` → import error.
 
 - [ ] **Step 3: Implement**
 
@@ -424,7 +441,7 @@ Parse each definition block with `ET.fromstring(block)` to read `name/server/dat
 
 - [ ] **Step 4: Run tests**
 
-Add the three factories to `tests/helpers.py` first (they only call `fixtures.*` and `document.load_source`), then run `python3 -m unittest tests.test_document -v` → PASS. Also verify against the sample: `python3 -c "... load_source(..., 'repository'); print(doc.counts(), doc.hosts())"` → 184 jobs, 603 transformations, 19 connection names, 12 hosts.
+Add the three factories to `tests/helpers.py` first (they only call `fixtures.*` and `document.load_source`), then run `.venv/bin/python -m unittest tests.test_document -v` → PASS. Also verify against the sample: `.venv/bin/python -c "... load_source(..., 'repository'); print(doc.counts(), doc.hosts())"` → 184 jobs, 603 transformations, 19 connection names, 12 hosts.
 
 - [ ] **Step 5: Commit**
 
@@ -593,7 +610,7 @@ class AtomicTest(unittest.TestCase):
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `python3 -m unittest tests.test_targetdict tests.test_rewrite tests.test_atomic -v` → import errors.
+Run: `.venv/bin/python -m unittest tests.test_targetdict tests.test_rewrite tests.test_atomic -v` → import errors.
 
 - [ ] **Step 3: Implement**
 
@@ -601,7 +618,7 @@ Run: `python3 -m unittest tests.test_targetdict tests.test_rewrite tests.test_at
 
 - [ ] **Step 4: Run tests plus the real sample**
 
-Run: `python3 -m unittest tests.test_targetdict tests.test_rewrite tests.test_atomic -v` → PASS.
+Run: `.venv/bin/python -m unittest tests.test_targetdict tests.test_rewrite tests.test_atomic -v` → PASS.
 Manual check on the real sample: load `work/source/WOOD_RED0_UPLOAD_JOB.xml`, plan with `{"DB_Cinnamon": "DB_Cinnamon"}` and a target block on `10.23.20.230`, render, and assert `10.23.30.74` is gone, 1 definition swapped, and the `<entries>` block is byte-identical.
 
 - [ ] **Step 5: Commit**
@@ -688,7 +705,7 @@ class ProfileTest(unittest.TestCase):
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `python3 -m unittest tests.test_profiles -v` → import error.
+Run: `.venv/bin/python -m unittest tests.test_profiles -v` → import error.
 
 - [ ] **Step 3: Implement**
 
@@ -696,7 +713,7 @@ Store the raw parsed object on `Profile.extra_raw`? No — keep one dict `extra`
 
 - [ ] **Step 4: Run tests**
 
-Run: `python3 -m unittest tests.test_profiles -v` → PASS.
+Run: `.venv/bin/python -m unittest tests.test_profiles -v` → PASS.
 
 - [ ] **Step 5: Commit**
 
@@ -769,7 +786,7 @@ class MatchingTest(unittest.TestCase):
         self.assertEqual(m.save(p, tmp).connection_map, {"A": "B"})
 ```
 
-- [ ] **Step 2: Run to verify it fails** → `python3 -m unittest tests.test_matching -v`
+- [ ] **Step 2: Run to verify it fails** → `.venv/bin/python -m unittest tests.test_matching -v`
 
 - [ ] **Step 3: Implement**
 
@@ -858,7 +875,7 @@ Work per artifact from `StepSpan.fields`; parse SQL once. Strip SQL line comment
 
 - [ ] **Step 4: Run tests plus sample counts**
 
-Run: `python3 -m unittest tests.test_introspection -v` → PASS.
+Run: `.venv/bin/python -m unittest tests.test_introspection -v` → PASS.
 Sample: `build_inventory` over the export → 787 rows, `dynamic_count > 0`, and the `WOOD_RED0_UPLOAD` row has input `conv_log_job` and output `conv_wood_red0`.
 
 - [ ] **Step 5: Commit**
@@ -961,8 +978,8 @@ One `_xml_escape` for `& < > "` (attribute form for `r=`/`s=` values, text form 
 
 - [ ] **Step 4: Run tests**
 
-Run: `python3 -m unittest tests.test_xlsx -v` → PASS.
-Optional independent read (only if openpyxl is present): `python3 -c "import openpyxl; wb=openpyxl.load_workbook('<path>'); print(wb.sheetnames, repr(wb['Inventory']['A2'].value))"` → `['Inventory', ...] '=cmd|calc'`.
+Run: `.venv/bin/python -m unittest tests.test_xlsx -v` → PASS.
+Optional independent read (only if openpyxl is present): `.venv/bin/python -c "import openpyxl; wb=openpyxl.load_workbook('<path>'); print(wb.sheetnames, repr(wb['Inventory']['A2'].value))"` → `['Inventory', ...] '=cmd|calc'`.
 
 - [ ] **Step 5: Commit**
 
@@ -1157,6 +1174,7 @@ git commit -m "feat: per-artifact diff model with changes-only and connection fi
                    per_connection_artifacts: dict[str, int], changed: Sequence[ArtifactDiff],
                    findings: Sequence[Finding], products: Sequence[str], product_dir: Path,
                    started_at: str, finished_at: str, inventory_summary: dict | None = None) -> dict
+  def now_iso() -> str                                                    # UTC, seconds precision; the ONLY timestamp source
   def write_report(path: Path, report: dict) -> None
   class ProductWriter:
       def __init__(self, folder: Path, on_conflict: Callable[[str], str] | None = None,
@@ -1174,6 +1192,11 @@ git commit -m "feat: per-artifact diff model with changes-only and connection fi
 
 ```python
 class ReportTest(unittest.TestCase):
+    def test_now_iso_is_utc_aware_and_stable_length(self):
+        stamp = report.now_iso()
+        self.assertRegex(stamp, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$")
+        self.assertEqual(report.now_iso()[:10], stamp[:10])
+
     def test_keys_and_no_secrets(self):
         r = report.build_report(mode="single", profile=profiles.Profile(name="dev2uat", source_env="dev", target_env="uat"),
                                 operator="op", source=doc, target=tgt, output_name="ready_for_target.ktr",
@@ -1797,18 +1820,30 @@ class SampleTest(unittest.TestCase):
 
 - [ ] **Step 2: Add the acceptance tests for every automatable criterion**
 
-Write `tests/test_acceptance.py` with one test method per criterion below, using `helpers.make_doc`/`make_target`/`make_run` so each test is three to six lines. Every method name follows `test_ac_NN_<what>`: AC 1 (no `10.23.30.74`/`DB_Cinnamon_Dev`, CDATA byte-identical), AC 2 (repository output and counts), AC 4 (`.ktr` source produces `.ktr` output), AC 5 (`Promote` blocker names the connection), AC 6 (card rows non-empty for the sample), AC 7 (same file / same hosts / stale write), AC 8 (19 source names from the repository sample; ambiguous `MEDALLION`/`MFGA` stay unselected), AC 9 (dev2uat/uat2prod isolation and report profile), AC 10 (legacy round-trip), AC 11 (787 rows), AC 12 (four product files; XLSX opens with four sheets via zip parse), AC 13 (`=cmd|calc` literal), AC 14 (tampering blocks), AC 15 (repo diff groups + no out-of-range change), AC 16 (`total = changed + unchanged`, report copy), AC 17 (report hashes, no password), AC 18 (`python3 -m unittest` with no third-party import: assert no `openpyxl`/`pytest` in `sys.modules` after a fresh `pdi_promoter` import).
+Write `tests/test_acceptance.py` with one test method per criterion below, using `helpers.make_doc`/`make_target`/`make_run` so each test is three to six lines. Every method name follows `test_ac_NN_<what>`: AC 1 (no `10.23.30.74`/`DB_Cinnamon_Dev`, CDATA byte-identical), AC 2 (repository output and counts), AC 4 (`.ktr` source produces `.ktr` output), AC 5 (`Promote` blocker names the connection), AC 6 (card rows non-empty for the sample), AC 7 (same file / same hosts / stale write), AC 8 (19 source names from the repository sample; ambiguous `MEDALLION`/`MFGA` stay unselected), AC 9 (dev2uat/uat2prod isolation and report profile), AC 10 (legacy round-trip), AC 11 (787 rows), AC 12 (four product files; XLSX opens with four sheets via zip parse), AC 13 (`=cmd|calc` literal), AC 14 (tampering blocks), AC 15 (repo diff groups + no out-of-range change), AC 16 (`total = changed + unchanged`, report copy), AC 17 (report hashes, no password), AC 18 (`.venv/bin/python -m unittest` with no third-party import: assert no `openpyxl`/`pytest` in `sys.modules` after a fresh `pdi_promoter` import).
 
 AC 3 (Spoon Connection > Test) and AC 19 (PUC schedule states) are manual; README gets a checklist for both.
 
 - [ ] **Step 3: Run the full suite**
 
-Run: `python3 -m unittest discover -s tests -v`
-Expected: all pass; sample tests pass because the files are present; the suite takes under 60 s.
+Run: `.venv/bin/python -m unittest discover -s tests -v`
+Expected: all pass; **no `skipped=` for GUI tests on a machine with Tk** (a skip there means tkinter is missing, which acceptance #18 forbids); sample tests pass because the files are present; the suite takes under 60 s.
+
+Then the 3.8 grammar check (this machine has 3.13 and 3.15, not 3.8, so grammar is the most that can be proven locally):
+```bash
+.venv/bin/python -c "import ast,pathlib; [ast.parse(p.read_text(encoding='utf-8'), feature_version=(3,8)) for p in pathlib.Path('pdi_promoter').rglob('*.py')]; print('3.8 grammar OK')"
+```
+Expected: `3.8 grammar OK`. This catches `match`, `str | None` outside annotations, and parenthesized context managers, which a 3.15 interpreter accepts but a 3.8 host would reject at import.
+
+Then the launch check, which is the only proof the app really starts:
+```bash
+.venv/bin/python -m pdi_promoter      # window opens; close it
+```
+Expected: window opens, no traceback, exit code 0.
 
 - [ ] **Step 4: Write README**
 
-Sections: what it does, requirements (Python 3.8+, tkinter), run (`python3 -m pdi_promoter`), where things live (`work/source`, `work/target`, `build`, `~/.pdi-promoter/profiles`), one profile example, the PUC pre-import checklist, the manual acceptance items, and a troubleshooting table for the five most likely errors (wrong mode, unmapped connection, missing target definition, forbidden host leak, stale input).
+Sections: what it does; requirements (Python 3.8+ **with tkinter**, and the macOS/Homebrew gotcha that `python@3.x` omits it — `brew install python-tk@3.15`, then the `.venv` must be recreated or the system python used); setup (`python3 -m venv .venv`, `.venv/bin/python -c "import tkinter"` as the smoke check); run (`.venv/bin/python -m pdi_promoter`); test (`.venv/bin/python -m unittest discover -s tests`); where things live (`work/source`, `work/target`, `build`, `~/.pdi-promoter/profiles`), one profile example, the PUC pre-import checklist, the manual acceptance items, and a troubleshooting table for the five most likely errors (wrong mode, unmapped connection, missing target definition, forbidden host leak, stale input).
 
 - [ ] **Step 5: Commit**
 
