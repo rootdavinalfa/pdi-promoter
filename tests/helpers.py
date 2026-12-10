@@ -91,3 +91,15 @@ def make_target_file(tmp, connections=(("DB_Cinnamon", "10.23.20.230"),), name="
     else:
         data = fixtures.trans_xml(name=name, connections=connections)
     return fixtures.write(tmp, "%s.xml" % name, data)
+
+
+def make_run(tmp, mapping=None, mode="single"):
+    from pdi_promoter import flow, profiles
+
+    profile = profiles.Profile(
+        name="dev2uat",
+        connection_map=({"DB_Cinnamon_Dev": "DB_Cinnamon"} if mapping is None
+                        else dict(mapping)))
+    source = make_doc(tmp, mode=mode, connections=(("DB_Cinnamon_Dev", "10.23.30.74"),))
+    target = make_target(tmp)
+    return flow.prepare_run(flow.load_inputs(mode, source.path, target.path, profile))
