@@ -6,7 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from pdi_promoter import settings
+from pdi_promoter import products, settings
+from pdi_promoter.document import InputError
 from pdi_promoter.model import Finding
 from pdi_promoter.gui import write as write_view
 from tests import helpers
@@ -40,8 +41,10 @@ class _FakeApp:
         self.log_pane = None
         self.log_lines = []
         self.shown = []
+        self.workers = 0
 
     def run_worker(self, fn, on_done, on_error=None):
+        self.workers += 1
         try:
             result = fn(cancel=lambda: False)
         except Exception as exc:  # noqa: BLE001 - mirrors App.run_worker
@@ -160,6 +163,31 @@ class WriteFrameTest(helpers.TempDirTest):
         self.assertEqual(str(frame.promote_button.cget("state")), "disabled")
         self.assertIn("load the inputs", frame.promote_button.cget("text"))
 
+    def test_warning_only_findings_without_a_run_stay_blocked(self):
+        state = _state(None, findings=[
+            Finding("start_timer_not_adopted", "warning", "kept schedule")])
+        app = _FakeApp(state, self.tmp)
+        frame = write_view.WriteFrame(self.root, app)
+        frame.refresh()
+        self.assertEqual(str(frame.promote_button.cget("state")), "disabled")
+        self.assertIn("load the inputs", frame.promote_button.cget("text"))
+
+    def test_refresh_after_inputs_reload_disables_open_and_plan(self):
+        run = helpers.make_run(self.tmp)
+        frame, app, state = self.make_frame(run, product_dir=self.tmp / "out")
+        with mock.patch.object(write_view.shutil, "which",
+                               return_value="/usr/bin/opener"):
+            frame._on_promote()
+        self.assertEqual(str(frame.open_button.cget("state")), "normal")
+
+        state.run = None
+        state.findings = []
+        frame.refresh()
+        self.assertEqual(str(frame.open_button.cget("state")), "disabled")
+        self.assertEqual(str(frame.file_list.cget("state")), "disabled")
+        self.assertEqual(frame.file_list.get(0, "end"), ())
+        self.assertEqual(str(frame.promote_button.cget("state")), "disabled")
+
     def test_promote_single_writes_both_files_and_remembers(self):
         run = helpers.make_run(self.tmp)
         folder = self.tmp / "out"
@@ -268,6 +296,74 @@ class WriteFrameTest(helpers.TempDirTest):
         self.assertEqual(state.settings.product_dir, str(chosen))
         saved = json.loads((self.tmp / "settings.json").read_text("utf-8"))
         self.assertEqual(saved["product_dir"], str(chosen))
+
+    def test_cached_conflict_answer_only_covers_the_dialog_batch(self):
+        run = helpers.make_run(self.tmp)
+        frame, app, state = self.make_frame(run)
+        frame._conflict_answer = "overwrite"
+        frame._conflict_batch = frozenset({"ready_for_target.ktr"})
+        with mock.patch.object(write_view.messagebox, "askyesnocancel") as ask:
+            self.assertEqual(frame._ask_conflict("ready_for_target.ktr"), "overwrite")
+            with self.assertRaises(products.ConflictCancelled):
+                frame._ask_conflict("promotion_report.json")
+        ask.assert_not_called()
+
+    def test_stale_input_abort_clears_the_run_and_blocks_promote(self):
+        run = helpers.make_run(self.tmp)
+        frame, app, state = self.make_frame(run, product_dir=self.tmp / "out")
+        error = InputError("source changed on disk since it was loaded; "
+                            "reload it before promoting")
+        with mock.patch.object(write_view.flow, "write_products", side_effect=error):
+            frame._on_promote()
+
+        self.assertIsNone(state.run)
+        self.assertIsNone(frame._run)
+        self.assertEqual(str(frame.promote_button.cget("state")), "disabled")
+        self.assertIn("write_error", frame.promote_button.cget("text"))
+        self.assertIn("changed on disk", frame.promote_button.cget("text"))
+        self.assertEqual(str(frame.file_list.cget("state")), "disabled")
+        self.assertEqual(frame.file_list.get(0, "end"), ())
+        self.assertEqual(str(frame.open_button.cget("state")), "disabled")
+        self.assertTrue(any(finding.code == "write_error"
+                            for finding in state.findings))
+
+    def test_fixable_folder_error_keeps_the_run_and_promote(self):
+        run = helpers.make_run(self.tmp)
+        frame, app, state = self.make_frame(run, product_dir=self.tmp / "out")
+        error = InputError("the product folder could not be created "
+                            "(permission denied); choose another folder")
+        with mock.patch.object(write_view.flow, "write_products", side_effect=error):
+            frame._on_promote()
+
+        self.assertIs(state.run, run)
+        self.assertIs(frame._run, run)
+        self.assertIn("permission denied", frame.error_label.cget("text"))
+        self.assertEqual(str(frame.promote_button.cget("state")), "normal")
+
+    def test_empty_folder_is_rejected_before_any_work(self):
+        run = helpers.make_run(self.tmp)
+        frame, app, state = self.make_frame(run)
+        frame.folder_var.set("   ")
+        frame._on_promote()
+        self.assertEqual(frame.error_label.cget("text"), "Enter a product folder.")
+        self.assertEqual(app.workers, 0)
+        self.assertIsNone(state.settings.product_dir)
+
+    def test_written_reports_the_folder_captured_at_promote(self):
+        run = helpers.make_run(self.tmp)
+        folder = self.tmp / "out"
+        frame, app, state = self.make_frame(run, product_dir=folder)
+        with mock.patch.object(write_view.shutil, "which",
+                               return_value="/usr/bin/opener"):
+            frame._on_promote()
+        frame.folder_var.set(str(self.tmp / "edited"))
+        self.assertIn(str(folder), frame.status_label.cget("text"))
+        self.assertNotIn("edited", frame.status_label.cget("text"))
+        with mock.patch.object(write_view.shutil, "which",
+                               return_value="/usr/bin/opener"), \
+                mock.patch.object(write_view.subprocess, "Popen") as opener:
+            frame._open_folder()
+        opener.assert_called_once_with(["/usr/bin/opener", str(folder)])
 
     def test_open_folder_uses_the_platform_opener_path(self):
         run = helpers.make_run(self.tmp)

@@ -11,11 +11,20 @@ from tkinter import filedialog, messagebox, ttk
 
 from .. import flow, products, settings
 from ..document import InputError
+from ..model import Finding
 from .widgets import LogPane
 
 INVENTORY_NAME = "artifact_inventory.xlsx"
 CHANGES_NAME = "changes.xlsx"
 REPORT_NAME = "promotion_report.json"
+
+# write_products() proved the loaded run invalid: inputs changed, the folder
+# would clobber an input, or the output name is also a product name.
+_RUN_INVALID = (
+    "changed on disk since it was loaded",
+    "would overwrite the input file",
+    "is also written by the promotion itself",
+)
 
 _CHECKLIST = (
     "In PUC, pause every NORMAL schedule whose Source File is under the imported path.",
@@ -54,6 +63,8 @@ class WriteFrame(ttk.Frame):
         self.app = app
         self._run = None
         self._conflict_answer = None
+        self._conflict_batch = frozenset()
+        self._active_folder = None
         self._busy = False
 
         self.folder_var = tk.StringVar()
@@ -131,6 +142,8 @@ class WriteFrame(ttk.Frame):
     def show(self, run) -> None:
         self._run = run
         self._conflict_answer = None
+        self._conflict_batch = frozenset()
+        self._active_folder = None
         self._attach_log()
         state = getattr(self.app, "state", None)
         configured = getattr(getattr(state, "settings", None), "product_dir", None)
@@ -166,17 +179,21 @@ class WriteFrame(ttk.Frame):
         elif self._run is not None:
             # Inputs were reloaded; a stale run must not stay promotable.
             self._run = None
+            self._active_folder = None
             self.file_list.delete(0, "end")
             self.error_label.configure(text="")
             self.status_label.configure(text="")
             self.result_label.configure(text="")
             self.reload_button.configure(state="disabled")
+            self.open_button.configure(state="disabled")
         self._refresh_plan()
         self._refresh_promote()
 
     def _refresh_plan(self) -> None:
+        self.file_list.configure(state="normal")
         self.file_list.delete(0, "end")
         if self._run is None:
+            self.file_list.configure(state="disabled")
             return
         for name in product_plan(self._run, Path(self.folder_var.get() or "."),
                                  self.name_var.get()):
@@ -188,7 +205,13 @@ class WriteFrame(ttk.Frame):
             return
         state = getattr(self.app, "state", None)
         if self._run is None:
-            blockers = ["load the inputs"]
+            blockers = []
+            if state is not None and getattr(state, "findings", None):
+                blockers = flow.promote_blockers(
+                    state, bool(getattr(state, "confirmed", False)),
+                    bool(getattr(state, "diff_viewed", False)))
+            if not blockers:
+                blockers = ["load the inputs"]
         else:
             blockers = flow.promote_blockers(
                 self._run,
@@ -234,16 +257,21 @@ class WriteFrame(ttk.Frame):
         if blockers:
             self.promote_button.configure(text=blockers[0], state="disabled")
             return
-        folder = Path(self.folder_var.get())
+        folder_text = self.folder_var.get().strip()
         name = self.name_var.get().strip()
         operator = self.operator_var.get().strip() or _default_operator()
         self.error_label.configure(text="")
         self.status_label.configure(text="")
         self.result_label.configure(text="")
         self.open_button.configure(state="disabled")
+        if not folder_text:
+            self.error_label.configure(text="Enter a product folder.")
+            return
         if not name:
             self.error_label.configure(text="Enter an output name.")
             return
+        folder = Path(folder_text)
+        self._active_folder = folder
 
         if state is not None:
             state.product_dir = folder
@@ -260,6 +288,7 @@ class WriteFrame(ttk.Frame):
         # One dialog for the whole batch, on the UI thread. _ask_conflict then
         # replays that answer for the worker without touching Tk again.
         self._conflict_answer = None
+        self._conflict_batch = frozenset()
         existing = [item for item in product_plan(run, folder, name)
                     if (folder / item).exists()]
         if existing:
@@ -285,7 +314,11 @@ class WriteFrame(ttk.Frame):
 
     def _ask_conflict(self, name: str) -> str:
         if self._conflict_answer is not None:
-            return self._conflict_answer
+            if name in self._conflict_batch:
+                return self._conflict_answer
+            # The dialog never listed this product: it appeared after the batch
+            # was shown, so it must not inherit the batch's answer.
+            raise products.ConflictCancelled("cancelled, no files written")
         if self._busy:
             # This screen asked once before the worker started; a product that
             # appeared since then is cancelled rather than touched from a thread.
@@ -303,6 +336,7 @@ class WriteFrame(ttk.Frame):
         if answer is None:
             raise products.ConflictCancelled("cancelled, no files written")
         self._conflict_answer = "overwrite" if answer else "keep"
+        self._conflict_batch = frozenset(batch)
         return self._conflict_answer
 
     def _written(self, paths) -> None:
@@ -310,24 +344,36 @@ class WriteFrame(ttk.Frame):
         written = [Path(path) for path in paths]
         for path in written:
             self.app.log("wrote %s" % path)
+        folder = self._active_folder or Path(self.folder_var.get())
         self.result_label.configure(
             text="Wrote:\n" + "\n".join(str(path) for path in written))
         self.status_label.configure(
             text="Wrote %d file%s to %s."
-            % (len(written), "" if len(written) == 1 else "s",
-               self.folder_var.get()))
+            % (len(written), "" if len(written) == 1 else "s", folder))
         if self._can_open():
             self.open_button.configure(state="normal")
         self._refresh_promote()
 
     def _failed(self, exc) -> None:
         self._busy = False
+        state = getattr(self.app, "state", None)
         if isinstance(exc, products.ConflictCancelled):
             self.status_label.configure(text="cancelled, no files written")
         elif isinstance(exc, InputError):
             self.error_label.configure(text=str(exc))
             self.reload_button.configure(state="normal")
             self.app.log("write refused: %s" % exc)
+            if any(marker in str(exc) for marker in _RUN_INVALID):
+                # The loaded run itself is invalid; it must not stay promotable.
+                self._run = None
+                if state is not None:
+                    state.run = None
+                    state.findings = list(getattr(state, "findings", ()) or ()) + [
+                        Finding(code="write_error", severity="error",
+                                message=str(exc))]
+                self.open_button.configure(state="disabled")
+                self.result_label.configure(text="")
+                self._refresh_plan()
         else:
             self.error_label.configure(text="write failed: %s" % exc)
             self.app.log("write failed: %s" % exc)
@@ -342,7 +388,7 @@ class WriteFrame(ttk.Frame):
         return shutil.which("open" if sys.platform == "darwin" else "xdg-open") is not None
 
     def _open_folder(self) -> None:
-        folder = Path(self.folder_var.get())
+        folder = self._active_folder or Path(self.folder_var.get())
         try:
             if sys.platform == "win32":
                 os.startfile(str(folder))  # type: ignore[attr-defined]
