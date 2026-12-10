@@ -232,6 +232,26 @@ class FlowTest(helpers.TempDirTest):
                 self.assertIn("also written by the promotion itself", str(caught.exception))
                 self.assertFalse(build.exists())
 
+    def test_case_variant_output_name_is_refused(self):
+        build = self.tmp / "build"
+        source = fixtures.repo_xml(
+            transformations=[fixtures.trans_xml(
+                name="T1", directory="/d", connections=(("DB", "10.23.30.74"),))])
+        repo_inputs = flow.load_inputs(
+            "repository", fixtures.write(self.tmp, "repo.xml", source),
+            helpers.make_target_file(
+                self.tmp, connections=(("DB", "10.23.20.230"),), name="TR"),
+            profiles.Profile(name="p", connection_map={"DB": "DB"}))
+        runs = [("single", flow.prepare_run(self.single()), "PROMOTION_REPORT.JSON"),
+                ("repository", flow.prepare_run(repo_inputs), "Changes.XLSX")]
+        for mode, run, name in runs:
+            with self.subTest(mode=mode, name=name):
+                with self.assertRaises(document.InputError) as caught:
+                    flow.write_products(run, build, name, "op")
+                self.assertIn(name, str(caught.exception))
+                self.assertIn("also written by the promotion itself", str(caught.exception))
+                self.assertFalse(build.exists())
+
     def test_make_run_factory(self):
         single = helpers.make_run(self.tmp)
         self.assertEqual(single.inputs.mode, "single")

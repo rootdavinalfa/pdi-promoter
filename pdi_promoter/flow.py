@@ -4,7 +4,6 @@ import hashlib
 import os
 import tempfile
 from bisect import bisect_left
-from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Sequence
@@ -441,10 +440,14 @@ def write_products(run: PreparedRun, product_dir: Path, output_name: str, operat
     # The Write screen lets the operator type any name, and a colliding name
     # would publish the artifact and the report to one path (the report last),
     # destroying the artifact and making output.sha256 describe absent bytes.
-    duplicates = [name for name, count in Counter(product_names).items() if count > 1]
-    if duplicates:
-        raise InputError("the output name %r is also written by the promotion itself; "
-                         "choose a different name" % duplicates[0])
+    # Casefold: macOS and Windows treat a case variant as the same file.
+    seen = {}
+    for name in product_names:
+        key = name.casefold()
+        if key in seen:
+            raise InputError("the output name %r is also written by the promotion "
+                             "itself; choose a different name" % seen[key])
+        seen[key] = name
     intended = folder / output_name
     if _same_path(intended, inputs.source.path) or _same_path(intended, inputs.target.path):
         raise InputError("the product folder would overwrite the input file; "
