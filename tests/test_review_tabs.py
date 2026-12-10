@@ -60,6 +60,14 @@ class RowBuildersTest(helpers.TempDirTest):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0][0], "transformation:/d/T1")
 
+    def test_diff_file_names_are_capped_and_unique(self):
+        label = "transformation:/" + "x" * 400
+        first = diff_pane._file_name(label, 1)
+        second = diff_pane._file_name(label, 2)
+        self.assertLessEqual(len(first.encode("utf-8")), 245)
+        self.assertLessEqual(len(second.encode("utf-8")), 245)
+        self.assertNotEqual(first, second)
+
 
 class DiffTabTest(helpers.TempDirTest):
     @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
@@ -77,6 +85,71 @@ class DiffTabTest(helpers.TempDirTest):
             tab.show_artifact(run.diff.artifacts[0].key.label())
             root.update_idletasks()
             self.assertIn("DB_Cinnamon", tab.text.get("1.0", "end-1c"))
+        finally:
+            root.destroy()
+
+    @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
+    def test_selection_renders_each_artifact_once(self):
+        import tkinter as tk
+        from unittest import mock
+
+        run, model = _diff_model(self.tmp)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            tab = diff_pane.DiffTab(root)
+            rendered = []
+            real_render = tab._render_artifact
+
+            def counting(label):
+                rendered.append(label)
+                real_render(label)
+
+            with mock.patch.object(tab, "_render_artifact", side_effect=counting):
+                tab.show(model, run.inputs.source, run.plan)
+                root.update()
+                self.assertEqual(rendered, ["transformation:/d/T1"])
+                self.assertEqual(str(tab.text.cget("state")), "disabled")
+
+                rendered.clear()
+                tab.show_artifact("transformation:/d/T2")
+                root.update()
+                self.assertEqual(rendered, ["transformation:/d/T2"])
+
+                rendered.clear()
+                tab.show_artifact("transformation:/d/T2")
+                root.update()
+                self.assertEqual(rendered, [])
+
+                rendered.clear()
+                tab.search_var.set("T2")
+                tab._populate()
+                root.update()
+                self.assertEqual(rendered, [])
+        finally:
+            root.destroy()
+
+    @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
+    def test_save_reports_write_errors_without_raising(self):
+        import tkinter as tk
+        from unittest import mock
+
+        run, model = _diff_model(self.tmp)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            tab = diff_pane.DiffTab(root)
+            tab.show(model, run.inputs.source, run.plan)
+            with mock.patch.object(diff_pane.filedialog, "askdirectory",
+                                   return_value=str(self.tmp)), \
+                    mock.patch.object(diff_pane.messagebox, "askyesno",
+                                      return_value=False), \
+                    mock.patch.object(diff_pane.messagebox, "showerror") as error, \
+                    mock.patch.object(tab, "save_diff",
+                                      side_effect=OSError("read-only folder")):
+                tab._save()
+            error.assert_called_once()
+            self.assertIn("read-only folder", error.call_args[0][1])
         finally:
             root.destroy()
 

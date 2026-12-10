@@ -17,10 +17,16 @@ _GROUP_TITLES = {"changed": "Changed", "unchanged": "Unchanged",
                  "errored": "Errored"}
 
 
-def _file_name(label: str) -> str:
+def _file_name(label: str, counter: int = 1) -> str:
     safe = "".join(char if char.isalnum() or char in "-_." else "_"
                    for char in label)
-    return safe + ".diff.txt"
+    suffix = ".diff.txt" if counter < 2 else "-%d.diff.txt" % counter
+    # Filesystems cap a name at 255 bytes; leave room for the counter suffix.
+    limit = 245 - len(suffix)
+    encoded = safe.encode("utf-8")
+    if len(encoded) > limit:
+        safe = encoded[:limit].decode("utf-8", "ignore")
+    return safe + suffix
 
 
 class DiffTab(ttk.Frame):
@@ -41,7 +47,6 @@ class DiffTab(ttk.Frame):
         self._chunk_index = 0
         self._pending: str | None = None
         self._text_value = ""
-        self._selecting = False
 
         panes = ttk.PanedWindow(self, orient="horizontal")
         panes.pack(side="top", fill="both", expand=True)
@@ -141,7 +146,12 @@ class DiffTab(ttk.Frame):
                  % (counts["changed"], counts["total"]))
         self._set_connections(sorted({name for artifact in model.artifacts
                                       for name in artifact.connections}))
+        previous = self._current
         self._populate()
+        # _populate only selects an existing artifact; the new plan still needs
+        # one render so the pane is not left showing the previous run's text.
+        if previous is not None and previous == self._current:
+            self._render_artifact(previous)
         if self._is_active_tab():
             self.mark_viewed()
 
@@ -158,13 +168,11 @@ class DiffTab(ttk.Frame):
         parent = self.tree.parent(label)
         if parent:
             self.tree.item(parent, open=True)
-        self._selecting = True
-        try:
-            self.tree.selection_set(label)
-            self.tree.focus(label)
-            self.tree.see(label)
-        finally:
-            self._selecting = False
+        self.tree.selection_set(label)
+        self.tree.focus(label)
+        self.tree.see(label)
+        if label == self._current:
+            return          # already displayed; the queued select event is a no-op
         self._render_artifact(label)
 
     def save_diff(self, folder: Path, combined: bool = False) -> list[Path]:
@@ -181,12 +189,11 @@ class DiffTab(ttk.Frame):
         written = []
         used = set()
         for artifact in self.model.changed():
-            name = _file_name(artifact.key.label())
-            stem, suffix = name[:-len(".diff.txt")], ".diff.txt"
-            counter = 2
-            while name in used:      # two labels can sanitize alike
-                name = "%s-%d%s" % (stem, counter, suffix)
+            counter = 1
+            name = _file_name(artifact.key.label(), counter)
+            while name in used:      # two labels can sanitize or truncate alike
                 counter += 1
+                name = _file_name(artifact.key.label(), counter)
             used.add(name)
             path = folder / name
             path.write_text(
@@ -312,6 +319,7 @@ class DiffTab(ttk.Frame):
     def _insert_chunk(self) -> None:
         self._pending = None
         end = min(len(self._chunks), self._chunk_index + CHUNK_LINES)
+        self.text.configure(state="normal")
         for index in range(self._chunk_index, end):
             line = self._chunks[index]
             tag = _line_tag(line)
@@ -320,24 +328,25 @@ class DiffTab(ttk.Frame):
             else:
                 self.text.insert("end", line)
             self.text.insert("end", "\n")
+        self.text.configure(state="disabled")
         self._chunk_index = end
         if end < len(self._chunks):
             self._pending = self.after_idle(self._insert_chunk)
         else:
-            self.text.configure(state="disabled")
             self.text.yview_moveto(0.0)
 
     # -- events -----------------------------------------------------------
 
     def _on_select(self, _event) -> None:
-        if self._selecting:
-            return
         selected = self.tree.selection()
         if not selected:
             return
         item = selected[0]
-        if self.tree.parent(item):
-            self._render_artifact(item)
+        if not self.tree.parent(item):
+            return
+        if item == self._current:
+            return          # show()/show_artifact() already rendered it
+        self._render_artifact(item)
 
     def _copy(self) -> None:
         self.clipboard_clear()
@@ -352,7 +361,11 @@ class DiffTab(ttk.Frame):
             "Save diff",
             "Write one combined diff_report.txt?\n"
             "Choose No to write one file per changed artifact.", parent=self)
-        written = self.save_diff(Path(folder), combined)
+        try:
+            written = self.save_diff(Path(folder), combined)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Save diff", str(exc), parent=self)
+            return
         messagebox.showinfo(
             "Save diff", "%d file(s) written to %s." % (len(written), folder),
             parent=self)
