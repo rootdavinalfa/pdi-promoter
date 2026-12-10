@@ -19,6 +19,23 @@ class ScrubTest(unittest.TestCase):
         self.assertEqual(gui_widgets.scrub("loaded 5 of 787 artifacts"),
                          "loaded 5 of 787 artifacts")
 
+    def test_credential_shapes(self):
+        # One row per measured leak shape from the fix-round review.
+        table = [
+            ("password=Encrypted 2be98afc86aa7f2e4", "password=***"),
+            ("password = SECRET", "password = ***"),
+            ("Password: SECRET", "Password: ***"),
+            ('password="two words"', "password=***"),
+            ("password=SECRET", "password=***"),
+            ('password="SECRET"', "password=***"),
+            ("jdbc:mysql://host/db?user=pentaho&password=SECRET",
+             "jdbc:mysql://host/db?user=pentaho&password=***"),
+            ("Encrypted 2be98afc86aa7f2e4", "Encrypted ***"),
+        ]
+        for text, expected in table:
+            with self.subTest(text=text):
+                self.assertEqual(gui_widgets.scrub(text), expected)
+
 
 class AppStateTest(unittest.TestCase):
     def test_new_inputs_clear_the_previous_run(self):
@@ -94,6 +111,7 @@ class GuiSmokeTest(helpers.TempDirTest):
         pane = gui_widgets.LogPane(app)
         pane.append("password=SECRET Encrypted 2be98afc")
         copied = pane.copy()
+        self.assertRegex(copied, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00 ")
         self.assertIn("password=***", copied)
         self.assertNotIn("SECRET", copied)
         self.assertNotIn("2be98afc", copied)

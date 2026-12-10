@@ -1,19 +1,26 @@
 from __future__ import annotations
 
 import re
-import time
 import tkinter as tk
 from tkinter import ttk
 
-# Anything after "password=" or "Encrypted" is a credential; the value itself
-# must never reach a widget, a clipboard, or state.log.
-_PASSWORD = re.compile(r"password=\S*", re.IGNORECASE)
+from ..report import now_iso
+
+# A password value can itself be "Encrypted <token>", so the token's payload
+# must be destroyed BEFORE the password rule eats the word "Encrypted" and
+# leaves the payload behind. Order is the security property here.
 _ENCRYPTED = re.compile(r"Encrypted\s+\S+", re.IGNORECASE)
+# password=, password =, Password:, Password =, with a quoted or bare value.
+# A bare value stops at whitespace, &, ; or a quote (per the log contract).
+_PASSWORD = re.compile(
+    r"(?P<key>password\s*[=:]\s*)"
+    r"(?:\"[^\"]*\"|'[^']*'|Encrypted \*\*\*|[^\s&;\"]+)",
+    re.IGNORECASE)
 
 
 def scrub(text: str) -> str:
-    text = _PASSWORD.sub("password=***", text)
-    return _ENCRYPTED.sub("Encrypted ***", text)
+    text = _ENCRYPTED.sub("Encrypted ***", text)
+    return _PASSWORD.sub(r"\g<key>***", text)
 
 
 class LogPane(ttk.Frame):
@@ -28,7 +35,7 @@ class LogPane(ttk.Frame):
         scroll.pack(side="right", fill="y")
 
     def append(self, line: str) -> None:
-        stamped = "%s %s\n" % (time.strftime("%H:%M:%S"), scrub(line))
+        stamped = "%s %s\n" % (now_iso(), scrub(line))
         self.text.insert("end", stamped)
         self.text.see("end")
 
