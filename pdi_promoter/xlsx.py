@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import csv
+import os
 import re
+import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +15,8 @@ MAX_CELL_UNITS = 32_767     # UTF-16 code units; 32 768 makes Excel repair the f
 
 # XML-illegal control characters; escape() does not remove them.
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+# Excel rejects these in sheet names; control characters included.
+_SHEET_NAME_FORBIDDEN = re.compile(r"[\[\]:*?/\\\x00-\x1f]")
 # Excel decodes _xHHHH_ in text, so a literal one must be escaped as _x005F_xHHHH_.
 _EXCEL_ESCAPE = re.compile(r"_(x[0-9A-Fa-f]{4}_)")
 
@@ -61,7 +65,7 @@ class Sheet:
 
 def _escape(text: str) -> str:
     return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            .replace('"', "&quot;").replace("'", "&apos;"))
+            .replace('"', "&quot;").replace("'", "&#39;"))
 
 
 def _clean(value, sheet_name: str) -> str:
@@ -86,9 +90,31 @@ def _width(value) -> str:
     return "%g" % value
 
 
+def _sheet_names(sheets: list[Sheet]) -> None:
+    seen = {}
+    for sheet in sheets:
+        name = sheet.name
+        if not name:
+            raise ValueError("a sheet name cannot be empty")
+        if len(name) > 31:
+            raise ValueError(
+                "sheet name %r is %d characters; Excel allows 31" % (name, len(name)))
+        match = _SHEET_NAME_FORBIDDEN.search(name)
+        if match:
+            raise ValueError(
+                "sheet name %r contains %r, which Excel rejects"
+                % (name, match.group()))
+        key = name.casefold()   # Excel treats A and a as the same sheet name
+        if key in seen:
+            raise ValueError(
+                "sheet name %r duplicates %r (Excel ignores case)" % (name, seen[key]))
+        seen[key] = name
+
+
 def _validate(sheets: list[Sheet]) -> None:
     if not sheets:
         raise ValueError("a workbook needs at least one sheet")
+    _sheet_names(sheets)
     for sheet in sheets:
         if len(sheet.rows) > MAX_DATA_ROWS:
             raise ValueError(
@@ -201,26 +227,40 @@ def _workbook_rels(sheet_count: int) -> str:
 
 def write_workbook(path: Path, sheets: list[Sheet]) -> None:
     _validate(sheets)
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as bundle:
-        bundle.writestr("[Content_Types].xml", _content_types(len(sheets)))
-        bundle.writestr("_rels/.rels", _ROOT_RELS)
-        bundle.writestr("xl/workbook.xml", _workbook_xml(sheets))
-        bundle.writestr("xl/_rels/workbook.xml.rels", _workbook_rels(len(sheets)))
-        bundle.writestr("xl/styles.xml", _STYLES)
-        for index, sheet in enumerate(sheets, 1):
-            bundle.writestr(
-                "xl/worksheets/sheet%d.xml" % index,
-                _sheet_xml(sheet, index == 1))
+    path = Path(path)
+    handle, temp_name = tempfile.mkstemp(
+        prefix="." + path.name + ".", suffix=".tmp", dir=str(path.parent))
+    os.close(handle)
+    temp = Path(temp_name)
+    try:
+        with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr("[Content_Types].xml", _content_types(len(sheets)))
+            bundle.writestr("_rels/.rels", _ROOT_RELS)
+            bundle.writestr("xl/workbook.xml", _workbook_xml(sheets))
+            bundle.writestr("xl/_rels/workbook.xml.rels", _workbook_rels(len(sheets)))
+            bundle.writestr("xl/styles.xml", _STYLES)
+            for index, sheet in enumerate(sheets, 1):
+                bundle.writestr(
+                    "xl/worksheets/sheet%d.xml" % index,
+                    _sheet_xml(sheet, index == 1))
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 _INVENTORY_HEADER = [
     "Termination Name", "Job / Schedule Name", "Table Input", "Table Output", "Path"]
 _TABLES_HEADER = ["Artifact", "Directory", "Direction", "Table", "Dynamic"]
-_CONNECTIONS_HEADER = ["Artifact", "Directory", "Connection", "Used As"]
+_CONNECTIONS_HEADER = [
+    "Artifact", "Directory", "Connection", "Server", "Database", "Type", "Used As"]
+_CONNECTION_USED_AS = frozenset(("definition", "reference", "both"))
 _SUMMARY_HEADER = ["Field", "Value"]
 _CHANGES_HEADER = [
-    "Artifact", "Kind", "Directory", "Connections",
-    "Definitions Replaced", "References Rewritten"]
+    "Artifact", "Connections", "Definitions Replaced", "References Rewritten", "Directory"]
 
 
 def inventory_sheets(inventory: Inventory, connections: list[list[str]],
@@ -251,18 +291,30 @@ def inventory_sheets(inventory: Inventory, connections: list[list[str]],
         if key not in ("scanned_at", "source_sha256"):
             summary_rows.append([key, str(value)])
 
+    connection_rows = []
+    for row in connections:
+        if len(row) != len(_CONNECTIONS_HEADER):
+            raise ValueError(
+                "sheet 'Connections': a row must have %d cells, got %d"
+                % (len(_CONNECTIONS_HEADER), len(row)))
+        if str(row[6]) not in _CONNECTION_USED_AS:
+            raise ValueError(
+                "sheet 'Connections': Used As %r must be definition, reference or both"
+                % (row[6],))
+        connection_rows.append([str(cell) for cell in row])
+
     return [
         Sheet("Inventory", _INVENTORY_HEADER, rows, [40, 40, 50, 50, 60],
               freeze=True, autofilter=True),
         Sheet("Tables", _TABLES_HEADER, tables, [40, 40, 10, 50, 8]),
-        Sheet("Connections", _CONNECTIONS_HEADER,
-              [[str(cell) for cell in row] for row in connections], [40, 40, 30, 12]),
+        Sheet("Connections", _CONNECTIONS_HEADER, connection_rows,
+              [40, 40, 30, 20, 20, 12, 12]),
         Sheet("Summary", _SUMMARY_HEADER, summary_rows, [30, 70]),
     ]
 
 
 def changes_sheets(rows: list[list[str]]) -> list[Sheet]:
-    return [Sheet("Changes", _CHANGES_HEADER, rows, [40, 20, 40, 40, 20, 20])]
+    return [Sheet("Changes", _CHANGES_HEADER, rows, [40, 40, 20, 20, 40])]
 
 
 def write_csv(path: Path, header: list[str], rows: list[list[str]]) -> None:

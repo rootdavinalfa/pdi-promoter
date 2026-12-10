@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 from xml.etree import ElementTree
 
 from pdi_promoter import document, introspection, xlsx
@@ -62,9 +63,11 @@ class XlsxTest(TempDirTest):
             self.assertNotIn("<f>", sheet)
             self.assertIn('xml:space="preserve"', sheet)
             self.assertIn('state="frozen"', sheet)
+            self.assertIn('ySplit="1"', sheet)
             self.assertIn('activePane="bottomLeft"', sheet)
             self.assertIn('topLeftCell="A2"', sheet)
-            self.assertIn("<autoFilter", sheet)
+            self.assertIn('workbookViewId="0"', sheet)
+            self.assertIn('<autoFilter ref="A1:B3"/>', sheet)
             self.assertLess(sheet.index("<sheetViews"), sheet.index("<cols"))
             self.assertLess(sheet.index("<cols"), sheet.index("<sheetData"))
             self.assertLess(sheet.index("<sheetData"), sheet.index("<autoFilter"))
@@ -113,9 +116,57 @@ class XlsxTest(TempDirTest):
 
     def test_sheet_name_with_quote_escaped(self):
         xlsx.write_workbook(
-            self.tmp / "q.xlsx", [xlsx.Sheet('A "B" <C>', ["H"], [["v"]], [10])])
+            self.tmp / "q.xlsx", [xlsx.Sheet('A "B" <C>\'D', ["H"], [["v"]], [10])])
         workbook = zipfile.ZipFile(self.tmp / "q.xlsx").read("xl/workbook.xml").decode("utf-8")
         self.assertIn("&quot;", workbook)
+        self.assertIn("&#39;", workbook)
+        sheets = ElementTree.fromstring(workbook).find("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheets")
+        self.assertEqual(sheets[0].get("name"), 'A "B" <C>\'D')
+
+    def test_sheet_name_validation(self):
+        with self.assertRaises(ValueError) as caught:
+            xlsx.write_workbook(self.tmp / "dup.xlsx", [
+                xlsx.Sheet("Data", ["A"], [], [10]),
+                xlsx.Sheet("data", ["A"], [], [10])])
+        self.assertIn("data", str(caught.exception))
+        self.assertFalse((self.tmp / "dup.xlsx").exists())
+
+        with self.assertRaises(ValueError) as caught:
+            xlsx.write_workbook(
+                self.tmp / "long.xlsx", [xlsx.Sheet("x" * 32, ["A"], [], [10])])
+        self.assertIn("x" * 32, str(caught.exception))
+
+        for char in "[]:*?/\\":
+            name = "A%sB" % char
+            with self.assertRaises(ValueError) as caught:
+                xlsx.write_workbook(
+                    self.tmp / "bad.xlsx", [xlsx.Sheet(name, ["A"], [], [10])])
+            message = str(caught.exception)
+            self.assertTrue(name in message or repr(name) in message)
+        with self.assertRaises(ValueError):
+            xlsx.write_workbook(
+                self.tmp / "ctrl.xlsx", [xlsx.Sheet("A\x07B", ["A"], [], [10])])
+        with self.assertRaises(ValueError):
+            xlsx.write_workbook(
+                self.tmp / "empty.xlsx", [xlsx.Sheet("", ["A"], [], [10])])
+
+    def test_failed_write_leaves_existing_destination_intact(self):
+        path = self.tmp / "keep.xlsx"
+        path.write_bytes(b"original")
+        original = zipfile.ZipFile.writestr
+
+        def broken(bundle, name, data):
+            if name == "xl/worksheets/sheet2.xml":
+                raise OSError("disk full")
+            return original(bundle, name, data)
+
+        with mock.patch.object(zipfile.ZipFile, "writestr", broken):
+            with self.assertRaises(OSError):
+                xlsx.write_workbook(path, [
+                    xlsx.Sheet("One", ["A"], [["1"]], [10]),
+                    xlsx.Sheet("Two", ["A"], [["2"]], [10])])
+        self.assertEqual(path.read_bytes(), b"original")
+        self.assertEqual([entry.name for entry in self.tmp.iterdir()], ["keep.xlsx"])
 
     def test_inventory_sheets_have_four_named_sheets(self):
         sheets = xlsx.inventory_sheets(_inventory(), [], {"scanned": "now"})
@@ -147,15 +198,26 @@ class XlsxTest(TempDirTest):
 
     def test_connections_sheet_passes_caller_rows_through(self):
         connections = xlsx.inventory_sheets(_inventory(), [
-            ["J1", "/jobs", "DB_Cinnamon", "definition"],
-            ["T1", "/trans", "DB_UAT", "reference"],
+            ["J1", "/jobs", "DB_Cinnamon", "10.23.30.74", "CINNAMON", "MSSQL", "definition"],
+            ["T1", "/trans", "DB_UAT", "10.23.20.230", "UAT", "MSSQL", "reference"],
         ], {})[2]
         self.assertEqual(connections.header, [
-            "Artifact", "Directory", "Connection", "Used As"])
+            "Artifact", "Directory", "Connection",
+            "Server", "Database", "Type", "Used As"])
         self.assertEqual(connections.rows, [
-            ["J1", "/jobs", "DB_Cinnamon", "definition"],
-            ["T1", "/trans", "DB_UAT", "reference"],
+            ["J1", "/jobs", "DB_Cinnamon", "10.23.30.74", "CINNAMON", "MSSQL", "definition"],
+            ["T1", "/trans", "DB_UAT", "10.23.20.230", "UAT", "MSSQL", "reference"],
         ])
+
+    def test_connections_rows_must_match_the_seven_column_contract(self):
+        with self.assertRaises(ValueError) as caught:
+            xlsx.inventory_sheets(
+                _inventory(), [["J1", "/jobs", "DB_Cinnamon", "definition"]], {})
+        self.assertIn("Connections", str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            xlsx.inventory_sheets(_inventory(), [
+                ["J1", "/jobs", "DB_Cinnamon", "host", "db", "type", "unknown"]], {})
+        self.assertIn("Connections", str(caught.exception))
 
     def test_summary_sheet_counts_and_passthrough(self):
         summary = dict(xlsx.inventory_sheets(_inventory(), [], {
@@ -173,13 +235,13 @@ class XlsxTest(TempDirTest):
         self.assertEqual(summary["scanned"], "now")
 
     def test_changes_sheet_header_and_rows(self):
-        row = ["J1", "job", "/jobs", "DB_Cinnamon", "1", "2"]
+        row = ["J1", "DB_Cinnamon", "1", "2", "/jobs"]
         changes = xlsx.changes_sheets([row])
         self.assertEqual(len(changes), 1)
         self.assertEqual(changes[0].name, "Changes")
         self.assertEqual(changes[0].header, [
-            "Artifact", "Kind", "Directory", "Connections",
-            "Definitions Replaced", "References Rewritten"])
+            "Artifact", "Connections", "Definitions Replaced",
+            "References Rewritten", "Directory"])
         self.assertEqual(changes[0].rows, [row])
         empty = xlsx.changes_sheets([])[0]
         xlsx.write_workbook(self.tmp / "changes.xlsx", [empty])
@@ -229,6 +291,7 @@ class RealExportTest(TempDirTest):
         self.assertEqual(
             sum(_sheet(path, number).count('tabSelected="1"') for number in range(1, 5)), 1)
         self.assertIn('<dimension ref="A1:E788"/>', _sheet(path, 1))
+        self.assertIn('<dimension ref="A1:E2158"/>', _sheet(path, 2))
         self.assertGreater(path.stat().st_size, 50_000)
 
 
