@@ -142,6 +142,29 @@ class PlanDocumentTest(helpers.TempDirTest):
         self.assertEqual(rewrite.verify_spans(doc.data, fixtures.write(self.tmp, "pro.ktr", out),
                                               plan.splices), [])
 
+    def test_padded_names_are_normalized_on_both_sides(self):
+        # Hand-edited padding must never produce a PROD reference without a
+        # PROD definition (or the reverse). Both sides normalize, or neither.
+        cases = ((" DEV ", " DEV ", " DEV "),
+                 (" DEV ", " DEV ", "DEV"),
+                 ("DEV", " DEV ", "DEV"),
+                 ("DEV", "DEV", "DEV"))
+        for definition, reference, key in cases:
+            with self.subTest(definition=definition, reference=reference, key=key):
+                src = fixtures.trans_xml(
+                    connections=((definition, "10.23.30.74"),),
+                    steps=(("S", "TableInput", reference),))
+                doc = document.load_source(fixtures.write(self.tmp, "pn.ktr", src), "single")
+                plan = rewrite.plan_document(doc, self.target, {key: "DB_Cinnamon"})
+                out = plan.render(doc.data)
+                ElementTree.fromstring(out)
+                defined, referenced = _connection_names(out)
+                self.assertEqual(len(referenced), 1)
+                self.assertIn(referenced[0].strip(), defined)
+                self.assertEqual("DB_Cinnamon" in defined, referenced[0].strip() == "DB_Cinnamon")
+                self.assertEqual(rewrite.verify_spans(
+                    doc.data, fixtures.write(self.tmp, "pno.ktr", out), plan.splices), [])
+
     def test_unmapped_definition_and_reference_stay_byte_identical(self):
         src = fixtures.trans_xml(
             connections=(("DB_KEEP", "10.0.0.9"), ("DB_Cinnamon_Dev", "10.23.30.74")),
@@ -488,6 +511,18 @@ class _Collector:
     @property
     def data(self):
         return b"".join(self.parts)
+
+
+def _connection_names(data):
+    """Names a PDI document defines and the leaf references it carries."""
+    root = ElementTree.fromstring(data)
+    defined = {c.findtext("name") or "" for c in root.findall("connection")}
+    referenced = []
+    for step in root.findall("step"):
+        leaf = step.find("connection")
+        if leaf is not None and (leaf.text or "").strip():
+            referenced.append(leaf.text)
+    return defined, referenced
 
 
 if __name__ == "__main__":

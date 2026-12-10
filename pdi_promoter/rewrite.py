@@ -141,12 +141,15 @@ def _definition_pairs(source) -> list[tuple]:
 
 
 def plan_document(source, target: TargetDictionary, mapping: dict[str, str]) -> RewritePlan:
-    wanted = {name: target.connections[value] for name, value in mapping.items()}
+    # Hand-edited padding is normalized on both sides, so a definition can
+    # never be swapped while its reference keeps a name the file no longer
+    # defines (or the reverse). Real PDI names are never padded.
+    wanted = {name.strip(): target.connections[value] for name, value in mapping.items()}
     data = source.data
     splices = []
 
     for definition, span in _definition_pairs(source):
-        chosen = wanted.get(definition.name)
+        chosen = wanted.get(definition.name.strip())
         if chosen is not None:
             # Wholesale, even for an identity mapping: the Target block carries
             # the Target credentials and options, not just the host.
@@ -159,10 +162,10 @@ def plan_document(source, target: TargetDictionary, mapping: dict[str, str]) -> 
             continue
         name = span.text.strip()
         chosen = wanted.get(name)
-        if chosen is None or name == chosen.name:
+        if chosen is None or name == chosen.name.strip():
             continue
         start, end = _reference_text_span(data, span)
-        splices.append(Splice(start, end, _escape_text(chosen.name), "reference"))
+        splices.append(Splice(start, end, _escape_text(chosen.name.strip()), "reference"))
 
     splices.sort(key=lambda s: s.start)
     return RewritePlan(splices, dict(mapping))
