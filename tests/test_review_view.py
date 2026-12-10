@@ -425,6 +425,47 @@ class MappingRevalidationTest(helpers.TempDirTest):
             root.destroy()
 
     @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
+    def test_failed_edit_stays_blocked_after_refresh(self):
+        import tkinter as tk
+
+        from pdi_promoter import document, flow
+        from pdi_promoter.gui import review
+
+        run = helpers.make_run(self.tmp)
+        state = SimpleNamespace(profile=run.inputs.profile, mode="single",
+                                inputs=run.inputs, run=run, confirmed=True,
+                                diff_viewed=True, findings=list(run.findings),
+                                profiles=[],
+                                recompute_blockers=lambda: list(state.findings))
+        app = _WorkerApp(state)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            frame = review.ReviewFrame(root, app)
+            frame.refresh()
+            self.assertEqual(str(frame.promote_button.cget("state")), "normal")
+            with mock.patch.object(
+                    flow, "prepare_run",
+                    side_effect=document.InputError(
+                        "source changed on disk; reload it before promoting")):
+                frame.table.accept_exact()
+            self.assertIsNone(state.run)
+            self.assertIn("source changed on disk",
+                          frame.mapping_status.cget("text"))
+            self.assertEqual(str(frame.promote_button.cget("state")), "disabled")
+            self.assertIn("source changed on disk",
+                          frame.promote_button.cget("text"))
+
+            frame.refresh()  # navigating away from Review and back
+            self.assertEqual(str(frame.promote_button.cget("state")), "disabled")
+            self.assertIn("source changed on disk",
+                          frame.promote_button.cget("text"))
+            self.assertIn("mapping_error",
+                          frame.validation_text.get("1.0", "end"))
+        finally:
+            root.destroy()
+
+    @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
     def test_stub_warning_is_shown_in_mapping_status(self):
         import tkinter as tk
 

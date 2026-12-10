@@ -3,9 +3,11 @@ from __future__ import annotations
 import copy
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
+from types import SimpleNamespace
 
 from .. import flow, paths, profiles
 from ..document import InputError
+from ..model import Finding
 from . import mapping_table, viewmodels
 
 _NO_INPUTS = "Source: (none)    Target: (none)    [environment: ?]"
@@ -173,11 +175,17 @@ class ReviewFrame(ttk.Frame):
         subject = None
         if state is not None:
             subject = getattr(state, "run", None) or getattr(state, "inputs", None)
-        if subject is None:
+        findings = list(getattr(state, "findings", None) or ()) if state else []
+        if not findings and subject is not None:
+            findings = list(getattr(subject, "findings", None) or ())
+        if subject is None and not findings:
             blockers = ["load the inputs"]
         else:
+            mode = getattr(state, "mode", None)
+            if mode is None and subject is not None:
+                mode = getattr(subject, "mode", "single")
             blockers = flow.promote_blockers(
-                subject,
+                SimpleNamespace(findings=findings, mode=mode),
                 bool(getattr(state, "confirmed", False)),
                 bool(getattr(state, "diff_viewed", False)))
         if blockers:
@@ -244,8 +252,12 @@ class ReviewFrame(ttk.Frame):
         def failed(exc) -> None:
             if ticket != self._prepare_ticket:
                 return
-            self.promote_button.configure(text="Promote (blocked: mapping error)")
-            self.promote_button.configure(state="disabled")
+            # The pre-edit run must not be promotable: refresh() would see a
+            # blocking-error-free run and re-enable Promote over a stale plan.
+            state.run = None
+            state.findings = list(getattr(state, "findings", None) or ()) + [
+                Finding(code="mapping_error", severity="error", message=str(exc))]
+            self._refresh_promote(state)
             message = str(exc)
             if warning:
                 message = "%s %s" % (warning, message)
