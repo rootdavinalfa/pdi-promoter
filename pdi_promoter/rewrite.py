@@ -157,8 +157,9 @@ def plan_document(source, target: TargetDictionary, mapping: dict[str, str]) -> 
         # are no-ops, and an unchanged name needs no splice.
         if span.is_definition or not span.text.strip():
             continue
-        chosen = wanted.get(span.text)
-        if chosen is None or span.text == chosen.name:
+        name = span.text.strip()
+        chosen = wanted.get(name)
+        if chosen is None or name == chosen.name:
             continue
         start, end = _reference_text_span(data, span)
         splices.append(Splice(start, end, _escape_text(chosen.name), "reference"))

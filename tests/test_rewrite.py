@@ -125,6 +125,23 @@ class PlanDocumentTest(helpers.TempDirTest):
         self.assertEqual(rewrite.verify_spans(doc.data, fixtures.write(self.tmp, "spo.ktr", out),
                                               plan.splices), [])
 
+    def test_padded_reference_is_rewritten_to_the_canonical_name(self):
+        # A hand-edited leaf may carry padding; the lookup must use the name,
+        # or the block is swapped and the reference keeps a name that no
+        # longer exists in the file.
+        src = (b"<transformation><info><name>T</name><directory>/d</directory></info>"
+               b"<step><name>S</name><connection> DB_Cinnamon_Dev </connection></step>"
+               b"</transformation>")
+        doc = document.load_source(fixtures.write(self.tmp, "pr.ktr", src), "single")
+        self.assertEqual([r.name for r in doc.references()], [" DB_Cinnamon_Dev "])
+        plan = rewrite.plan_document(doc, self.target, {"DB_Cinnamon_Dev": "DB_Cinnamon"})
+        out = plan.render(doc.data)
+        ElementTree.fromstring(out)
+        self.assertIn(b"<connection>DB_Cinnamon</connection>", out)
+        self.assertNotIn(b"DB_Cinnamon_Dev", out)
+        self.assertEqual(rewrite.verify_spans(doc.data, fixtures.write(self.tmp, "pro.ktr", out),
+                                              plan.splices), [])
+
     def test_unmapped_definition_and_reference_stay_byte_identical(self):
         src = fixtures.trans_xml(
             connections=(("DB_KEEP", "10.0.0.9"), ("DB_Cinnamon_Dev", "10.23.30.74")),
