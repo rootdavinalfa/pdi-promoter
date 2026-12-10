@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from xml.etree import ElementTree
 from xml.parsers import expat
 
 from . import xmlscan
@@ -13,14 +14,20 @@ from .targetdict import TargetDictionary
 # to keep a 67 MB document from being copied whole into one bytes object.
 _BUFFER = 1024 * 1024
 
+# All eight, and a schedule is adopted only when both entries carry all eight.
+_TIMER_FIELDS = ("repeat", "schedulerType", "intervalSeconds", "intervalMinutes",
+                 "hour", "minutes", "weekDay", "DayOfMonth")
+
 # The scanner's field whitelist is a published 14-key contract, so the timer
 # fields it omits are located inside the entry span instead of widening it.
 # PDI writes these eight as flat children of the Start entry.
 _TIMER_TAG = re.compile(
-    rb"<(repeat|schedulerType|intervalSeconds|intervalMinutes|hour|minutes|weekDay|DayOfMonth)>"
+    rb"<(" + b"|".join(name.encode("ascii") for name in _TIMER_FIELDS) + rb")>"
     rb"([^<]*)</\1>")
 
-_CLOSE_CONNECTION = b"</connection>"
+# XML allows "</connection >", so the close tag is located by its real start
+# instead of assuming a fixed length; a fixed length corrupts the output.
+_CLOSE_CONNECTION = re.compile(rb"</connection\s*>")
 
 # A Start entry is the one whose <start> flag is Y; a Dummy SPECIAL entry has
 # <dummy>Y</dummy> instead and must never receive the schedule.
@@ -31,7 +38,9 @@ _START_FLAG = re.compile(rb"<start>\s*Y\s*</start>")
 class Splice:
     start: int
     end: int
-    replacement: bytes
+    # A definition replacement holds the Target block, credentials included;
+    # keeping it out of repr() is what stops a log line from leaking them.
+    replacement: bytes = field(repr=False)
     kind: str  # "definition" | "reference" | "start_timer"
 
 
@@ -103,6 +112,23 @@ def _escape_text(text: str) -> bytes:
             .encode("utf-8"))
 
 
+def _reference_text_span(data: bytes, span) -> tuple[int, int]:
+    """Text offsets inside a <connection> leaf, derived from the real close tag."""
+    start = xmlscan.tag_end(data, span.start)
+    end = data.rfind(b"<", start, span.end)
+    if end < start or not _CLOSE_CONNECTION.fullmatch(data, end, span.end):
+        raise ValueError("the <connection> at byte %d has no recognizable close tag"
+                         % span.start)
+    try:
+        element = ElementTree.fromstring(data[span.start:span.end])
+    except ElementTree.ParseError:
+        element = None
+    if element is None or (element.text or "") != span.text:
+        raise ValueError("the <connection> at byte %d does not reconstruct cleanly"
+                         % span.start)
+    return start, end
+
+
 def _definition_pairs(source) -> list[tuple]:
     # definitions() walks the scan in order, so the nth definition belongs to
     # the nth definition span. A length mismatch would splice the wrong block.
@@ -134,9 +160,8 @@ def plan_document(source, target: TargetDictionary, mapping: dict[str, str]) -> 
         chosen = wanted.get(span.text)
         if chosen is None or span.text == chosen.name:
             continue
-        start = xmlscan.tag_end(data, span.start)
-        splices.append(Splice(start, span.end - len(_CLOSE_CONNECTION),
-                              _escape_text(chosen.name), "reference"))
+        start, end = _reference_text_span(data, span)
+        splices.append(Splice(start, end, _escape_text(chosen.name), "reference"))
 
     splices.sort(key=lambda s: s.start)
     return RewritePlan(splices, dict(mapping))
@@ -177,13 +202,15 @@ def plan_start_timer(source, target_job, target_artifact: int) -> list[Splice]:
         return []
 
     target_values = _timer_values(target_job.data, target_entry)
+    source_values = _timer_values(source.data, source_entry)
+    # All-or-nothing: adopting only the fields a partial Target entry carries
+    # would leave a hybrid schedule that matches neither environment.
+    if any(name not in source_values or name not in target_values for name in _TIMER_FIELDS):
+        return []
     splices = []
-    for name, (start, end) in _timer_values(source.data, source_entry).items():
-        wanted = target_values.get(name)
-        if wanted is None:
-            # shortcut: a field absent from the Target entry is left as-is, never
-            # inserted; upgrade if a Target export omits timer fields.
-            continue
+    for name in _TIMER_FIELDS:
+        start, end = source_values[name]
+        wanted = target_values[name]
         replacement = target_job.data[wanted[0]:wanted[1]]
         if source.data[start:end] == replacement:
             continue

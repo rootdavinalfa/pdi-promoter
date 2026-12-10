@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import stat
 import unittest
 from pathlib import Path
 
@@ -70,6 +71,18 @@ class AtomicWriteTest(helpers.TempDirTest):
             atomic.atomic_write_chunks(p, boom())
         self.assertEqual(p.read_bytes(), b"old")
         self.assertEqual(self.names(), ["keep.txt"])
+
+    def test_preserves_an_existing_restrictive_mode(self):
+        p = fixtures.write(self.tmp, "secret.xml", b"old")
+        p.chmod(0o600)
+        self.addCleanup(p.chmod, 0o600)
+        atomic.atomic_write(p, b"new")
+        self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
+
+    def test_new_file_is_owner_only(self):
+        p = self.tmp / "secret.xml"
+        atomic.atomic_write(p, b"new")
+        self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
 
     def test_temp_file_lives_beside_the_destination(self):
         seen = []

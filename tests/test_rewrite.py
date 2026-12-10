@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from xml.etree import ElementTree
 
 from pdi_promoter import document, rewrite, targetdict
 from tests import fixtures, helpers
@@ -110,6 +111,20 @@ class PlanDocumentTest(helpers.TempDirTest):
         out = rewrite.plan_document(doc, self.target, {"DB": "DB_Cinnamon"}).render(doc.data)
         self.assertIn(b"<connection/>", out)
 
+    def test_reference_with_a_spaced_close_tag_stays_well_formed(self):
+        # XML permits "</connection >"; a fixed-length close-tag assumption
+        # would splice the reference into "<connection>PROD/connection >".
+        src = (b"<transformation><info><name>T</name><directory>/d</directory></info>"
+               b"<step><name>S</name><connection>DB_Cinnamon_Dev</connection ></step>"
+               b"</transformation>")
+        doc = document.load_source(fixtures.write(self.tmp, "sp.ktr", src), "single")
+        plan = rewrite.plan_document(doc, self.target, {"DB_Cinnamon_Dev": "DB_Cinnamon"})
+        out = plan.render(doc.data)
+        ElementTree.fromstring(out)
+        self.assertIn(b"<connection>DB_Cinnamon</connection >", out)
+        self.assertEqual(rewrite.verify_spans(doc.data, fixtures.write(self.tmp, "spo.ktr", out),
+                                              plan.splices), [])
+
     def test_unmapped_definition_and_reference_stay_byte_identical(self):
         src = fixtures.trans_xml(
             connections=(("DB_KEEP", "10.0.0.9"), ("DB_Cinnamon_Dev", "10.23.30.74")),
@@ -120,6 +135,13 @@ class PlanDocumentTest(helpers.TempDirTest):
         self.assertIn(b"<connection>DB_KEEP</connection>", out)
         self.assertIn(b"<server>10.0.0.9</server>", out)
         self.assertNotIn(b"DB_Cinnamon_Dev", out)
+
+    def test_repr_never_shows_a_credential(self):
+        plan = rewrite.plan_document(self.doc, self.target, {"DB_Cinnamon_Dev": "DB_Cinnamon"})
+        self.assertEqual([s.kind for s in plan.splices], ["definition", "reference"])
+        self.assertNotIn("Encrypted", repr(plan))
+        self.assertNotIn("Encrypted", repr(plan.splices[0]))
+        self.assertNotIn("2be98afc", repr(plan.splices[0]))
 
     def test_empty_mapping_renders_the_input_unchanged(self):
         plan = rewrite.plan_document(self.doc, self.target, {})
@@ -335,6 +357,22 @@ class StartTimerTest(helpers.TempDirTest):
             self.assertIn(new, out)
         self.assertEqual(out.count(b"<repeat>"), 1)
 
+    def test_start_timer_absent_when_the_target_entry_is_missing_a_field(self):
+        # All-or-nothing: splicing the seven fields the target has would leave a
+        # schedule that matches neither environment.
+        src = fixtures.job_xml(name="J1").replace(b"<intervalSeconds>60<", b"<intervalSeconds>15<")
+        tgt = fixtures.job_xml(name="J1").replace(b"<hour>12</hour>", b"")
+        doc = self.load(src, "sj.kjb")
+        tj = self.load(tgt, "tj.kjb")
+        self.assertEqual(rewrite.plan_start_timer(doc, tj, 0), [])
+
+    def test_start_timer_absent_when_the_source_entry_is_missing_a_field(self):
+        src = fixtures.job_xml(name="J1").replace(b"<hour>12</hour>", b"")
+        tgt = fixtures.job_xml(name="J1").replace(b"<intervalSeconds>60<", b"<intervalSeconds>15<")
+        doc = self.load(src, "sj.kjb")
+        tj = self.load(tgt, "tj.kjb")
+        self.assertEqual(rewrite.plan_start_timer(doc, tj, 0), [])
+
     def test_start_timer_absent_when_no_matching_target_job(self):
         doc = self.load(fixtures.job_xml(name="J1"), "sj.kjb")
         self.assertEqual(rewrite.plan_start_timer(doc, None, 0), [])
@@ -363,12 +401,15 @@ class StartTimerTest(helpers.TempDirTest):
         self.assertEqual(rewrite.plan_start_timer(doc, tj, 7), [])
 
     def test_start_timer_ignores_a_dummy_special_entry(self):
-        src = fixtures.job_xml(name="J1", entries=(
-            {"name": "Dummy", "type": "SPECIAL", "dummy": "Y", "repeat": "N",
-             "hour": "1"},))
-        tgt = fixtures.job_xml(name="J1", entries=(
-            {"name": "Dummy", "type": "SPECIAL", "dummy": "Y", "repeat": "Y",
-             "hour": "9"},))
+        # The only SPECIAL entry is a Dummy (start=N, dummy=Y): there is no
+        # Start schedule to adopt, even though every timer differs.
+        src = fixtures.job_xml(name="J1").replace(
+            b"<start>Y</start>", b"<start>N</start>").replace(
+            b"<dummy>N</dummy>", b"<dummy>Y</dummy>")
+        tgt = fixtures.job_xml(name="J1").replace(
+            b"<start>Y</start>", b"<start>N</start>").replace(
+            b"<dummy>N</dummy>", b"<dummy>Y</dummy>").replace(
+            b"<intervalSeconds>60</intervalSeconds>", b"<intervalSeconds>99</intervalSeconds>")
         doc = self.load(src, "sj.kjb")
         tj = self.load(tgt, "tj.kjb")
         self.assertEqual(rewrite.plan_start_timer(doc, tj, 0), [])
@@ -388,13 +429,24 @@ class StartTimerTest(helpers.TempDirTest):
         self.assertEqual(rendered.count(b"<intervalSeconds>60</intervalSeconds>"), 2)
 
     def test_start_timer_matches_the_target_artifact_index(self):
-        tgt = fixtures.repo_xml(jobs=[
-            fixtures.job_xml(name="OTHER", directory="/d"),
-            fixtures.job_xml(name="J1", directory="/d")])
-        doc = self.load(fixtures.job_xml(name="J1"), "sj.kjb")
+        # Two jobs, two different schedules: the index decides which target job
+        # supplies the timer. Index 0 must never copy job 1's schedule.
+        def job(name, seconds):
+            return fixtures.job_xml(name=name, directory="/d").replace(
+                b"<intervalSeconds>60</intervalSeconds>",
+                b"<intervalSeconds>%d</intervalSeconds>" % seconds)
+
+        src = fixtures.repo_xml(jobs=[job("J1", 15), job("J2", 20)])
+        tgt = fixtures.repo_xml(jobs=[job("J1", 60), job("J2", 70)])
+        doc = document.load_source(fixtures.write(self.tmp, "sr.xml", src), "repository")
         tj = document.load_source(fixtures.write(self.tmp, "tr.xml", tgt), "repository")
-        self.assertEqual(rewrite.plan_start_timer(doc, tj, 0), [])
-        self.assertEqual(len(rewrite.plan_start_timer(doc, tj, 1)), 0)  # identical values
+        first, second = doc.scan.artifacts
+        zero = rewrite.plan_start_timer(doc, tj, 0)
+        one = rewrite.plan_start_timer(doc, tj, 1)
+        self.assertEqual([s.replacement for s in zero], [b"60"])
+        self.assertEqual([s.replacement for s in one], [b"70"])
+        self.assertTrue(first.start < zero[0].start < first.end)
+        self.assertTrue(second.start < one[0].start < second.end)
 
     def test_start_timer_survives_the_span_verifier(self):
         src = fixtures.job_xml(name="J1").replace(b"<intervalSeconds>60<", b"<intervalSeconds>15<")
