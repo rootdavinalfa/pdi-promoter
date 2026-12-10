@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from tkinter import ttk
+from typing import Callable
 
 from ..matching import MappingModel
 from ..targetdict import TargetDictionary
@@ -13,9 +14,11 @@ _HEADINGS = ("Target", "Status", "Reason", "Usage")
 class MappingTable(ttk.Frame):
     """Editable connection mapping; status/reason are display-only."""
 
-    def __init__(self, master, **kw):
+    def __init__(self, master, on_change: Callable[[], None] | None = None, **kw):
         super().__init__(master, **kw)
         self.model: MappingModel | None = None
+        self.on_change = on_change
+        self.last_warning = ""
         self._rows = {}
         self._usage: dict[str, int] = {}
         self._editor: ttk.Combobox | None = None
@@ -41,6 +44,7 @@ class MappingTable(ttk.Frame):
     def load(self, model: MappingModel | None,
              usage: dict[str, int] | None = None) -> None:
         self.model = model
+        self.last_warning = ""
         self._usage = dict(usage or {})
         self._render()
 
@@ -52,23 +56,38 @@ class MappingTable(ttk.Frame):
         source = self.selected_source()
         if self.model is None or source is None:
             return
-        self.model.set(source, target)
+        self._set(source, target)
         self._render()
+        self._notify()
 
     def accept_exact(self) -> None:
         if self.model is not None:
             self.model.accept_all_exact()
+            self.last_warning = ""
             self._render()
+            self._notify()
 
     def accept_suggestions(self) -> None:
         if self.model is not None:
             self.model.accept_all_suggestions()
+            self.last_warning = ""
             self._render()
+            self._notify()
 
     def clear(self) -> None:
         if self.model is not None:
             self.model.clear()
+            self.last_warning = ""
             self._render()
+            self._notify()
+
+    def _notify(self) -> None:
+        if self.on_change is not None:
+            self.on_change()
+
+    def _set(self, source: str, target: str) -> None:
+        warnings = self.model.set(source, target)
+        self.last_warning = warnings[0] if warnings else ""
 
     # -- rendering --------------------------------------------------------
 
@@ -80,6 +99,8 @@ class MappingTable(ttk.Frame):
             self._rows = {row.source: row for row in self.model.rows(self._usage)}
             for source, target, status, reason, usage in viewmodels.mapping_values(
                     self.model, self._usage):
+                if not source:  # a nameless block cannot own a Treeview iid
+                    continue
                 self.tree.insert("", "end", iid=source,
                                  values=(target, status, reason, usage))
         if selected and self.tree.exists(selected):
@@ -89,9 +110,12 @@ class MappingTable(ttk.Frame):
     # -- inline target editor ---------------------------------------------
 
     def _on_double_click(self, event) -> None:
-        if self.tree.identify_column(event.x) != "#2":
+        item = self.tree.identify_row(event.y)
+        bbox = self.tree.bbox(item, "target") if item else None
+        if not bbox or not (bbox[0] <= event.x <= bbox[0] + bbox[2]
+                             and bbox[1] <= event.y <= bbox[1] + bbox[3]):
             return  # only the target cell opens the editor
-        self._open_editor(self.tree.identify_row(event.y))
+        self._open_editor(item)
 
     def _on_return(self, event) -> None:
         selected = self.selected_source()
@@ -125,11 +149,12 @@ class MappingTable(ttk.Frame):
         self._close_editor()
         if not target or self.model is None:
             return
-        self.model.set(item, target)
+        self._set(item, target)
         self._render()
         self.tree.selection_set(item)
         self.tree.focus(item)
         self.tree.focus_set()
+        self._notify()
 
     def _close_editor(self) -> None:
         box = self._editor
@@ -160,7 +185,6 @@ class TargetPanel(ttk.Frame):
         self.tree.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
         self.tree.bind("<<TreeviewSelect>>", self._selected)
-        self.tree.bind("<ButtonRelease-1>", self._selected)
 
     def show(self, target: TargetDictionary | None) -> None:
         self.tree.delete(*self.tree.get_children())

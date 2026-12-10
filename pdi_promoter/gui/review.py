@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
@@ -20,6 +21,7 @@ class ReviewFrame(ttk.Frame):
     def __init__(self, master, app):
         super().__init__(master)
         self.app = app
+        self._prepare_ticket = 0
 
         header = ttk.Frame(self)
         header.pack(side="top", fill="x", padx=4, pady=4)
@@ -61,7 +63,7 @@ class ReviewFrame(ttk.Frame):
 
         panes = ttk.PanedWindow(tab, orient="horizontal")
         panes.pack(side="top", fill="both", expand=True)
-        self.table = mapping_table.MappingTable(panes)
+        self.table = mapping_table.MappingTable(panes, on_change=self._after_mapping_change)
         self.targets = mapping_table.TargetPanel(panes, on_select=self._fill_from_target)
         panes.add(self.table, weight=3)
         panes.add(self.targets, weight=1)
@@ -72,7 +74,7 @@ class ReviewFrame(ttk.Frame):
     def _build_validation_tab(self) -> None:
         tab = ttk.Frame(self.notebook)
         self.validation_tab = tab
-        self.validation_text = tk.Text(tab, height=12, wrap="none",
+        self.validation_text = tk.Text(tab, height=12, wrap="word",
                                        state="disabled")
         scroll = ttk.Scrollbar(tab, orient="vertical",
                                command=self.validation_text.yview)
@@ -190,27 +192,71 @@ class ReviewFrame(ttk.Frame):
 
     def _accept_exact(self) -> None:
         self.table.accept_exact()
-        self._after_mapping_change()
 
     def _accept_suggestions(self) -> None:
         self.table.accept_suggestions()
-        self._after_mapping_change()
 
     def _clear(self) -> None:
         self.table.clear()
-        self._after_mapping_change()
 
     def _fill_from_target(self, name: str) -> None:
         self.table.set_target_for_selected(name)
-        self._after_mapping_change()
 
     def _after_mapping_change(self) -> None:
         state = getattr(self.app, "state", None)
+        inputs = getattr(state, "inputs", None) if state is not None else None
+        warning = self.table.last_warning
+        self.table.last_warning = ""
         recompute = getattr(state, "recompute_blockers", None)
-        if callable(recompute):
-            recompute()
-        self._refresh_validation(state)
-        self._refresh_promote(state)
+        worker = getattr(self.app, "run_worker", None)
+        if inputs is None or not callable(worker):
+            if callable(recompute):
+                recompute()
+            if warning:
+                self.mapping_status.configure(text=warning)
+            self._refresh_validation(state)
+            self._refresh_promote(state)
+            return
+
+        ticket = self._prepare_ticket + 1
+        self._prepare_ticket = ticket
+        self.promote_button.configure(
+            text="Promote (blocked: re-validating the mapping)")
+        self.promote_button.configure(state="disabled")
+        self.mapping_status.configure(text=warning or "Re-validating the mapping…")
+
+        def done(run) -> None:
+            if ticket != self._prepare_ticket:
+                return  # a newer edit superseded this result
+            state.run = run
+            state.findings = list(run.findings)
+            state.diff_viewed = False
+            if callable(recompute):
+                recompute()
+            errors = sum(1 for finding in run.findings if finding.severity == "error")
+            warnings = sum(1 for finding in run.findings
+                           if finding.severity == "warning")
+            self.mapping_status.configure(
+                text=warning or "Mapping re-validated: %d errors, %d warnings."
+                % (errors, warnings))
+            self.refresh()
+
+        def failed(exc) -> None:
+            if ticket != self._prepare_ticket:
+                return
+            self.promote_button.configure(text="Promote (blocked: mapping error)")
+            self.promote_button.configure(state="disabled")
+            message = str(exc)
+            if warning:
+                message = "%s %s" % (warning, message)
+            if isinstance(exc, InputError):
+                self.mapping_status.configure(text=message)
+            else:
+                self.mapping_status.configure(
+                    text="Mapping re-validation failed: %s" % message)
+                messagebox.showerror("Re-validate mapping", str(exc), parent=self)
+
+        worker(lambda cancel: flow.prepare_run(inputs, cancel=cancel), done, failed)
 
     def _save_mappings(self) -> None:
         state = getattr(self.app, "state", None)
@@ -218,24 +264,28 @@ class ReviewFrame(ttk.Frame):
         model = self.table.model
         if profile is None or model is None:
             return
+        save_profile = profile
         if not profile.name:
             name = simpledialog.askstring("Save as profile", "Profile name:",
                                           parent=self)
             if not name:
                 return
-            if not profiles.is_safe_name(name):
-                messagebox.showerror(
-                    "Save as profile",
-                    "Profile name %r is not filesystem-safe; use letters, digits, "
-                    "dots, underscores or dashes, with no leading dot." % name,
-                    parent=self)
+            save_profile = copy.deepcopy(profile)
+            save_profile.name = name
+            problems = profiles.validate_profile(
+                save_profile, getattr(state, "profiles", None) or ())
+            if problems:
+                messagebox.showerror("Save as profile", problems[0], parent=self)
                 return
-            profile.name = name
         try:
-            model.save(profile, paths.profiles_dir(getattr(self.app, "home", None)))
+            model.save(save_profile, paths.profiles_dir(getattr(self.app, "home", None)))
         except InputError as exc:
             messagebox.showerror("Save mappings", str(exc), parent=self)
             return
+        if save_profile is not profile:
+            profile.name = save_profile.name
+            profile.connection_map = dict(save_profile.connection_map)
+        self.profile_label.configure(text=self._profile_text(profile))
         self.mapping_status.configure(text="Mappings saved to profile %s."
                                       % profile.name)
         self._refresh_save(profile)
