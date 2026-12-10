@@ -79,6 +79,17 @@ def _suggestion_note(suggestion) -> str:
     return "suggested %r (%s), but no rule is set" % (suggestion.target, suggestion.reason)
 
 
+def _unmapped_message(raw: str, twin: str | None) -> str:
+    if twin is not None and twin != raw:
+        # The dictionary has this name, just spelled with different padding, and
+        # the rewriter indexes raw names, so only an explicit rule can reach it.
+        return ("the source connection %r has no rule, and the target defines %r with "
+                "different padding, so the rewrite cannot match it; add an explicit rule "
+                "or fix the spelling in Spoon." % (raw, twin))
+    return ("the source connection %r has no rule and no connection of that name in the "
+            "target; map it to a target connection before importing." % raw)
+
+
 def check_inputs(source: SourceDocument, target: TargetDictionary) -> list[Finding]:
     found = []
     target_sha = _file_sha256(Path(target.path))
@@ -162,7 +173,10 @@ def check_mapping(source: SourceDocument, target: TargetDictionary,
     found = []
     rules = _normalized(effective)
     profile_rules = _rules(profile)
-    target_names = {name.strip() for name in target.names()}
+    target_raw = set(target.names())
+    target_by_stripped = {}
+    for name in target.names():
+        target_by_stripped.setdefault(name.strip(), name)
 
     # plan_document indexes target.connections[value] for every rule, so every
     # mapping value that is not an exact target key would surface as a traceback.
@@ -187,18 +201,19 @@ def check_mapping(source: SourceDocument, target: TargetDictionary,
     suggestions = None
     for raw in source.names_defined():
         name = raw.strip()
+        # Identity is real only when the raw name is a key of the dictionary:
+        # MappingModel.effective() and plan_document key on raw names, so a
+        # stripped match here would bless a definition the rewriter leaves alone.
         chosen = rules.get(name)
-        if chosen is None and name in target_names:
-            chosen = name
+        if chosen is None and raw in target_raw:
+            chosen = raw
         if chosen is None:
             found.append(Finding(
                 code="unmapped", severity="error",
-                message="the source connection %r has no rule and no connection of that name "
-                        "in the target; map it to a target connection before importing."
-                        % name,
-                connection=name,
+                message=_unmapped_message(raw, target_by_stripped.get(name)),
+                connection=raw,
             ))
-        elif chosen == name and name not in profile_rules:
+        elif chosen == raw and name not in profile_rules:
             # MappingModel.effective() adds this identity mapping silently. It is
             # safe, but an ambiguous row was left unselected in the UI, so the
             # operator gets told what will be written.
@@ -369,24 +384,43 @@ def check_artifacts(document: SourceDocument, repository_root: str | None = None
 def audit(source: SourceDocument, target: TargetDictionary,
           profile: Profile) -> list[AuditRow]:
     usage = {}
-    for definition in source.definitions():
-        usage.setdefault(definition.name.strip(), set()).add(definition.artifact)
-    for reference in source.references():
-        usage.setdefault(reference.name.strip(), set()).add(reference.artifact)
+    raw_definitions = {}
+    names = []
+    seen = set()
 
-    names = list(dict.fromkeys(
-        [raw.strip() for raw in source.names_defined()]
-        + [raw.strip() for raw in source.names_referenced()]))
-    names = [name for name in names if name]
+    def add(name, raw_definition):
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+        if raw_definition is not None:
+            raw_definitions.setdefault(name, set()).add(raw_definition)
+
+    # Rows aggregate by the stripped spelling (a padded reference belongs to the
+    # same connection), but identity is decided from the raw definition names.
+    for definition in source.definitions():
+        name = definition.name.strip()
+        if name:
+            add(name, definition.name)
+            usage.setdefault(name, set()).add(definition.artifact)
+    for reference in source.references():
+        name = reference.name.strip()
+        if name:
+            add(name, None)
+            usage.setdefault(name, set()).add(reference.artifact)
+
     rules = _normalized(profile.connection_map)
-    target_names = {name.strip() for name in target.names()}
+    target_raw = set(target.names())
+    target_by_stripped = {}
+    for target_name in target.names():
+        target_by_stripped.setdefault(target_name.strip(), target_name)
     suggestions = _suggestions(names, [name.strip() for name in target.names()])
 
     rows = []
     for name in names:
         own_usage = len(usage.get(name, ()))
+        definitions = raw_definitions.get(name, set())
         rule = rules.get(name)
-        present = name in target_names
+        missing = sorted(raw for raw in definitions if raw not in target_raw)
         if rule is not None:
             present = rule in target.connections
             if not present:
@@ -399,20 +433,37 @@ def audit(source: SourceDocument, target: TargetDictionary,
             else:
                 status = "renamed"
                 note = "the profile rule maps it to %r" % rule
-        elif present:
-            status = "identical"
-            suggestion = suggestions.get(name)
-            if suggestion is not None and suggestion.reason == "ambiguous":
-                note = ("no rule; it is promoted as the same name although the target's "
-                        "suggestion is ambiguous (also has %s)"
-                        % ", ".join(suggestion.candidates))
-            elif suggestion is not None:
-                note = ("no rule; the target defines the same name (%s suggestion)"
-                        % suggestion.reason)
+        elif definitions:
+            present = not missing
+            if present:
+                status = "identical"
+                suggestion = suggestions.get(name)
+                if suggestion is not None and suggestion.reason == "ambiguous":
+                    note = ("no rule; it is promoted as the same name although the target's "
+                            "suggestion is ambiguous (also has %s)"
+                            % ", ".join(suggestion.candidates))
+                elif suggestion is not None:
+                    note = ("no rule; the target defines the same name (%s suggestion)"
+                            % suggestion.reason)
+                else:
+                    note = "no rule; the target defines the same name"
             else:
-                note = "no rule; the target defines the same name"
+                status = "unmapped"
+                twin = target_by_stripped.get(name)
+                note = (_unmapped_message(missing[0], twin) if twin is not None
+                        else _suggestion_note(suggestions.get(name)))
         else:
-            status = "unmapped"
-            note = _suggestion_note(suggestions.get(name))
-        rows.append(AuditRow(name, status, own_usage, present, note))
+            # A reference with no definition; the dictionary either has the name
+            # or it does not, and only a rule rewrites the reference.
+            present = name in target_by_stripped
+            if present:
+                status = "identical"
+                note = "no rule; the target defines the same name"
+            else:
+                status = "unmapped"
+                note = _suggestion_note(suggestions.get(name))
+        # The displayed spelling is the definition's raw name: that is the name
+        # the rewriter must match, and padding is what makes it miss.
+        connection = next(iter(definitions)) if len(definitions) == 1 else name
+        rows.append(AuditRow(connection, status, own_usage, present, note))
     return rows

@@ -192,6 +192,17 @@ class MappingGateTest(helpers.TempDirTest):
         self.assertEqual(gates.check_mapping(
             src, self.tgt, {" DB ": "DB"}, profiles.Profile(name="p")), [])
 
+    def test_padded_definition_with_no_raw_target_name_is_unmapped(self):
+        # effective() and plan_document key on raw names: " DB " is not "DB",
+        # so without an explicit rule this definition is left on the dev host.
+        src = helpers.make_doc(self.tmp, connections=((" DB ", "10.23.30.74"),), name="PDU")
+        found = gates.check_mapping(src, self.tgt, {}, profiles.Profile(name="p"))
+        self.assertEqual([(f.code, f.connection) for f in found],
+                         [("unmapped", " DB ")])
+        self.assertEqual(found[0].severity, "error")
+        self.assertIn("' DB '", found[0].message)
+        self.assertIn("different padding", found[0].message)
+
 
 class LeakGateTest(unittest.TestCase):
     def test_finds_pattern_without_the_surrounding_bytes(self):
@@ -395,6 +406,16 @@ class AuditTest(helpers.TempDirTest):
         self.assertEqual(rows[0].status, "unmapped")
         self.assertFalse(rows[0].target_present)
         self.assertIn("NOWHERE", rows[0].note)
+
+    def test_padded_definition_without_a_raw_target_name_is_unmapped(self):
+        src = helpers.make_doc(self.tmp, connections=((" DB ", "10.23.30.74"),), name="AP")
+        tgt = helpers.make_target(self.tmp, connections=(("DB", "10.23.20.1"),), name="AT")
+        rows = gates.audit(src, tgt, profiles.Profile(name="p"))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].connection, " DB ")
+        self.assertEqual(rows[0].status, "unmapped")
+        self.assertFalse(rows[0].target_present)
+        self.assertIn("padding", rows[0].note)
 
 
 class RealExportGateTest(unittest.TestCase):
