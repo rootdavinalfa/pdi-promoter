@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -198,6 +199,180 @@ class InputsFrameTest(helpers.TempDirTest):
             frame.confirm_button.invoke()
             self.assertFalse(state.confirmed)
             self.assertEqual(str(frame.promote_button.cget("state")), "disabled")
+        finally:
+            root.destroy()
+
+    @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
+    def test_target_card_has_the_full_fr11_fields_and_no_credential(self):
+        import tkinter as tk
+
+        from pdi_promoter import formatting
+        from pdi_promoter.gui import inputs
+
+        profile = profiles.Profile(name="dev2uat",
+                                   connection_map={"DB_Cinnamon_Dev": "DB_Cinnamon"})
+        state = AppState(settings=Settings(), profiles=[profile], profile=profile)
+        app = _WorkerApp(state, home=self.tmp)
+        source = helpers.make_doc(self.tmp)
+        target_file = helpers.make_target_file(
+            self.tmp, connections=(("DB_Cinnamon", "10.23.20.230"),))
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            frame = inputs.InputsFrame(root, app)
+            frame.source_var.set(str(source.path))
+            frame.target_var.set(str(target_file))
+            frame._load_inputs()
+            values = frame.target_card.values
+            self.assertEqual(values["Size"],
+                             formatting.human_size(target_file.stat().st_size))
+            self.assertEqual(values["SHA-256"],
+                             hashlib.sha256(target_file.read_bytes()).hexdigest())
+            self.assertEqual(values["Directory"], "/d")
+            self.assertEqual(values["Created by"], "(none)")
+            self.assertEqual(values["Steps/Entries"], "0 / 0")
+            self.assertEqual(values["Connections"], "1: DB_Cinnamon")
+            rendered = "\n".join("%s=%s" % pair for pair in values.items())
+            self.assertNotIn("Encrypted", rendered)
+            self.assertNotIn("pentaho", rendered)
+            self.assertNotIn("2be98afc", rendered)
+        finally:
+            root.destroy()
+
+    @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
+    def test_invoking_the_selected_mode_radio_keeps_the_loaded_run(self):
+        import tkinter as tk
+
+        from pdi_promoter.gui import inputs
+
+        profile = profiles.Profile(name="dev2uat",
+                                   connection_map={"DB_Cinnamon_Dev": "DB_Cinnamon"})
+        state = AppState(settings=Settings(), profiles=[profile], profile=profile)
+        app = _WorkerApp(state, home=self.tmp)
+        source = helpers.make_doc(self.tmp)
+        target = helpers.make_target(self.tmp)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            frame = inputs.InputsFrame(root, app)
+            frame.source_var.set(str(source.path))
+            frame.target_var.set(str(target.path))
+            frame._load_inputs()
+            frame.confirm_button.invoke()
+            loaded = state.inputs
+            self.assertIsNotNone(loaded)
+            frame.mode_buttons["single"].invoke()
+            self.assertIs(state.inputs, loaded)
+            self.assertTrue(state.confirmed)
+            self.assertEqual(frame.source_var.get(), str(source.path))
+            self.assertEqual(frame.target_var.get(), str(target.path))
+        finally:
+            root.destroy()
+
+    @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
+    def test_repository_promote_is_enabled_on_inputs_but_review_waits_for_diff(self):
+        import tkinter as tk
+
+        from pdi_promoter import flow
+        from pdi_promoter.gui import inputs, review
+
+        profile = profiles.Profile(name="dev2uat",
+                                   connection_map={"DB_Cinnamon_Dev": "DB_Cinnamon"})
+        state = AppState(settings=Settings(mode="repository"),
+                         profiles=[profile], profile=profile, mode="repository")
+        app = _WorkerApp(state, home=self.tmp)
+        source = helpers.make_doc(
+            self.tmp, mode="repository",
+            connections=(("DB_Cinnamon_Dev", "10.23.30.74"),))
+        target = helpers.make_target(self.tmp)
+        state.set_inputs(flow.load_inputs("repository", source.path, target.path, profile))
+        state.confirmed = True
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            self.assertEqual(flow.promote_blockers(state.inputs, True, False),
+                             ["open the Diff tab before promoting"])
+            frame = inputs.InputsFrame(root, app)
+            frame.refresh()
+            self.assertEqual(str(frame.promote_button.cget("state")), "normal")
+
+            frame = review.ReviewFrame(
+                root, SimpleNamespace(state=state, show=lambda name: None))
+            frame.refresh()
+            self.assertEqual(str(frame.promote_button.cget("state")), "disabled")
+            self.assertIn("Diff tab", frame.promote_button.cget("text"))
+            state.diff_viewed = True
+            frame.refresh()
+            self.assertEqual(str(frame.promote_button.cget("state")), "normal")
+        finally:
+            root.destroy()
+
+    @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
+    def test_stale_audit_result_does_not_reenable_audit(self):
+        import tkinter as tk
+
+        from pdi_promoter.gui import inputs
+
+        profile = profiles.Profile(name="dev2uat",
+                                   connection_map={"DB_Cinnamon_Dev": "DB_Cinnamon"})
+        state = AppState(settings=Settings(), profiles=[profile], profile=profile)
+        app = _QueuedApp(state, home=self.tmp)
+        source = helpers.make_doc(self.tmp)
+        target = helpers.make_target(self.tmp)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            frame = inputs.InputsFrame(root, app)
+            frame.source_var.set(str(source.path))
+            frame.target_var.set(str(target.path))
+            frame._load_inputs()
+            self.assertEqual(len(app.pending), 1)
+            app.complete()  # finish the load
+            frame._audit()
+            self.assertEqual(len(app.pending), 1)
+            state.set_inputs(None)
+            app.complete()  # audit result belongs to the discarded inputs
+            self.assertIsNone(state.inputs)
+            self.assertEqual(str(frame.audit_button.cget("state")), "disabled")
+        finally:
+            root.destroy()
+
+    @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
+    def test_prepare_run_receives_a_progress_callback(self):
+        import tkinter as tk
+
+        from pdi_promoter.gui import inputs as inputs_module
+        from pdi_promoter import flow
+
+        profile = profiles.Profile(name="dev2uat",
+                                   connection_map={"DB_Cinnamon_Dev": "DB_Cinnamon"})
+        state = AppState(settings=Settings(), profiles=[profile], profile=profile)
+        app = _WorkerApp(state, home=self.tmp)
+        source = helpers.make_doc(self.tmp)
+        target = helpers.make_target(self.tmp)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            frame = inputs_module.InputsFrame(root, app)
+            frame.source_var.set(str(source.path))
+            frame.target_var.set(str(target.path))
+            frame._load_inputs()
+            frame.confirm_button.invoke()
+            captured = {}
+            real = flow.prepare_run
+
+            def spy(inputs, progress=None, cancel=None):
+                captured["progress"] = progress
+                if progress is not None:
+                    progress(3, 10, "artifact")
+                return real(inputs, progress=None, cancel=cancel)
+
+            with mock.patch.object(inputs_module.flow, "prepare_run", side_effect=spy):
+                frame.on_promote()
+            self.assertTrue(callable(captured["progress"]))
+            self.assertEqual(frame._progress_queue.get_nowait()[1:],
+                             (3, 10, "artifact"))
+            self.assertIsNotNone(state.run)
         finally:
             root.destroy()
 
@@ -424,6 +599,49 @@ class ProfileDialogTest(helpers.TempDirTest):
             self.assertIn("needs a name", errors[2])
             self.assertEqual((directory / "dev2uat.json").read_bytes(), seeded)
             self.assertFalse((directory / "bad").exists())
+        finally:
+            root.destroy()
+
+    @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
+    def test_corrupt_sibling_surfaces_instead_of_bypassing_the_duplicate_check(self):
+        import tkinter as tk
+
+        from pdi_promoter.gui import profile_dialog
+
+        directory = paths.profiles_dir(self.tmp)
+        profiles.save_profile(profiles.Profile(name="dev2uat"), directory)
+        (directory / "broken.json").write_text("{not json", encoding="utf-8")
+        seeded = (directory / "dev2uat.json").read_bytes()
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            errors = []
+            with mock.patch.object(profile_dialog.messagebox, "showerror",
+                                   side_effect=lambda _title, text, **_kw: errors.append(text)):
+                dialog = profile_dialog.ProfileDialog(root, self._app(), None, "new")
+                dialog.name_var.set("dev2uat")
+                dialog._save()
+            self.assertIn("not valid JSON", errors[0])
+            self.assertIsNone(dialog.result)
+            self.assertEqual((directory / "dev2uat.json").read_bytes(), seeded)
+        finally:
+            root.destroy()
+
+    @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
+    def test_target_folder_browse_starts_in_work_target(self):
+        import tkinter as tk
+
+        from pdi_promoter.gui import profile_dialog
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            dialog = profile_dialog.ProfileDialog(root, self._app(), None, "new")
+            seen = []
+            with mock.patch.object(profile_dialog.filedialog, "askdirectory",
+                                   side_effect=lambda **kw: seen.append(kw["initialdir"]) or ""):
+                dialog._browse(dialog.target_dir_var, source=False)
+            self.assertEqual(seen, [str(paths.work_target_dir())])
         finally:
             root.destroy()
 

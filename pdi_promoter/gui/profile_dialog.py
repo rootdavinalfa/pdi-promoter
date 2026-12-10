@@ -101,10 +101,10 @@ class ProfileDialog(tk.Toplevel):
         self.patterns_entry.grid(row=row, column=1, sticky="ew", pady=2)
         row += 1
         self.source_dir_entry = self._dir_row(
-            form, row, "Default source folder", self.source_dir_var)
+            form, row, "Default source folder", self.source_dir_var, source=True)
         row += 1
         self.target_dir_entry = self._dir_row(
-            form, row, "Default target folder", self.target_dir_var)
+            form, row, "Default target folder", self.target_dir_var, source=False)
         row += 1
         self._toggle_patterns()
 
@@ -129,12 +129,14 @@ class ProfileDialog(tk.Toplevel):
         entry.grid(row=row, column=1, columnspan=2, sticky="ew", pady=2)
         return entry
 
-    def _dir_row(self, master, row: int, label: str, var: tk.StringVar) -> ttk.Entry:
+    def _dir_row(self, master, row: int, label: str, var: tk.StringVar,
+                 source: bool) -> ttk.Entry:
         ttk.Label(master, text=label).grid(row=row, column=0, sticky="w", pady=2)
         entry = ttk.Entry(master, textvariable=var)
         entry.grid(row=row, column=1, sticky="ew", pady=2)
         ttk.Button(master, text="Browse…",
-                   command=lambda: self._browse(var)).grid(row=row, column=2, padx=2)
+                   command=lambda: self._browse(var, source)).grid(
+                       row=row, column=2, padx=2)
         return entry
 
     def _load_table(self) -> None:
@@ -157,30 +159,23 @@ class ProfileDialog(tk.Toplevel):
         self.patterns_entry.configure(
             state="disabled" if self.default_patterns_var.get() else "normal")
 
-    def _browse(self, var: tk.StringVar) -> None:
-        start = var.get().strip() or str(paths.work_source_dir())
+    def _browse(self, var: tk.StringVar, source: bool) -> None:
+        start = var.get().strip() or str(
+            paths.work_source_dir() if source else paths.work_target_dir())
         chosen = filedialog.askdirectory(parent=self, initialdir=start)
         if chosen:
             var.set(chosen)
 
     def _copy_name(self, name: str) -> str:
-        base = name or "profile"
-        known = {profile.name for profile in self._known_profiles()}
-        candidate = "%s_copy" % base
-        index = 2
-        while candidate in known:
-            candidate = "%s_copy%d" % (base, index)
-            index += 1
-        return candidate
+        # Never resolve a collision behind the operator's back: an existing
+        # name is refused by validate_profile with a visible message.
+        return "%s_copy" % (name or "profile")
 
     def _directory(self) -> Path:
         return paths.profiles_dir(getattr(self.app, "home", None))
 
     def _known_profiles(self) -> list[Profile]:
-        try:
-            return profiles.list_profiles(self._directory())
-        except InputError:
-            return []
+        return profiles.list_profiles(self._directory())
 
     def _collect(self) -> Profile:
         edited = copy.deepcopy(self.base)
@@ -206,7 +201,12 @@ class ProfileDialog(tk.Toplevel):
                                  "A saved profile needs a name; give the route a name "
                                  "before saving.", parent=self)
             return
-        existing = [profile for profile in self._known_profiles()
+        try:
+            known = self._known_profiles()
+        except InputError as exc:
+            messagebox.showerror("Save profile", str(exc), parent=self)
+            return
+        existing = [profile for profile in known
                     if not (self.mode == "edit"
                             and profile.name == self._original.name)]
         problems = profiles.validate_profile(edited, existing)

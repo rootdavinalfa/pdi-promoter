@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import queue
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from types import SimpleNamespace
 
 from .. import flow, formatting, gates, paths, profiles
-from ..document import InputError
+from ..document import InputError, SourceDocument
 from ..model import Finding
 from ..profiles import Profile
+from ..targetdict import TargetDictionary
 from .profile_dialog import ProfileDialog
 
 _MODES = (("single", "Single file"), ("repository", "Repository (all)"))
@@ -35,10 +37,14 @@ class DetailCard(ttk.LabelFrame):
             empty.grid(row=0, column=0, columnspan=2, sticky="w")
             self._widgets.append(empty)
             return
-        if hasattr(doc, "connections"):
-            rows = formatting.target_card_rows(doc, sha256, mtime_ns)
-        else:
+        if isinstance(doc, TargetDictionary):
+            source_document = doc.source_document
+            rows = (formatting.card_rows(source_document) if source_document is not None
+                    else formatting.target_card_rows(doc, sha256, mtime_ns))
+        elif isinstance(doc, SourceDocument):
             rows = formatting.card_rows(doc)
+        else:
+            raise TypeError("a detail card renders a SourceDocument or a TargetDictionary")
         rows.append(("Environment", formatting.env_label(doc.hosts(), profile)))
         for row, (label, value) in enumerate(rows):
             self.values[label] = value
@@ -64,6 +70,10 @@ class InputsFrame(ttk.Frame):
         self.app = app
         self._load_ticket = 0
         self._prepare_ticket = 0
+        self._progress_queue: queue.Queue = queue.Queue()
+        self._progress_poll_id: str | None = None
+        self._progress_active = False
+        self.mode_buttons: dict[str, ttk.Radiobutton] = {}
 
         self.profile_var = tk.StringVar(master=self)
         self.mode_var = tk.StringVar(master=self, value="single")
@@ -101,9 +111,11 @@ class InputsFrame(ttk.Frame):
         mode_row.pack(side="top", fill="x", pady=(0, 3))
         ttk.Label(mode_row, text="Mode", width=8).pack(side="left")
         for value, text in _MODES:
-            ttk.Radiobutton(mode_row, text=text, value=value,
-                            variable=self.mode_var,
-                            command=self._mode_changed).pack(side="left")
+            button = ttk.Radiobutton(mode_row, text=text, value=value,
+                                     variable=self.mode_var,
+                                     command=self._mode_changed)
+            button.pack(side="left")
+            self.mode_buttons[value] = button
         ttk.Label(mode_row, text="(the mode decides which files the pickers accept)",
                   foreground="gray").pack(side="left", padx=8)
 
@@ -224,7 +236,10 @@ class InputsFrame(ttk.Frame):
             blockers = flow.promote_blockers(
                 SimpleNamespace(findings=findings, mode=mode),
                 bool(getattr(state, "confirmed", False)),
-                bool(getattr(state, "diff_viewed", False)))
+                # The diff gate belongs to Review: the run it gates is produced
+                # by this very button, so applying it here makes a repository
+                # promotion impossible.
+                True)
         if blockers:
             self.promote_button.configure(
                 text="Promote (blocked: %s)" % blockers[0], state="disabled")
@@ -286,6 +301,7 @@ class InputsFrame(ttk.Frame):
 
     def _invalidate_workers(self) -> None:
         # A result from the previous mode/profile must never land on the new one.
+        self._stop_progress()
         self._load_ticket += 1
         self._prepare_ticket += 1
 
@@ -479,6 +495,8 @@ class InputsFrame(ttk.Frame):
         mode = self.mode_var.get()
         if state is None or mode not in ("single", "repository"):
             return
+        if mode == getattr(state, "mode", None):
+            return  # a stray click on the selected radio must not wipe the run
         state.mode = mode
         if hasattr(state, "settings"):
             state.settings.mode = mode
@@ -515,12 +533,14 @@ class InputsFrame(ttk.Frame):
         self.audit_button.configure(state="disabled")
 
         def done(rows) -> None:
-            self.audit_button.configure(state="normal")
             if getattr(state, "inputs", None) is not inputs:
-                return  # the inputs changed while the audit ran
+                return  # the inputs changed while the audit ran: stay disabled
+            self.audit_button.configure(state="normal")
             self._show_audit(rows)
 
         def failed(exc) -> None:
+            if getattr(state, "inputs", None) is not inputs:
+                return  # stale failure: the current state owns the button
             self.audit_button.configure(state="normal")
             self.status_var.set("Audit failed: %s" % exc)
             messagebox.showerror("Audit", str(exc), parent=self)
@@ -543,6 +563,43 @@ class InputsFrame(ttk.Frame):
         text = "\n".join(lines).rstrip() or "No connections to audit."
         messagebox.showinfo("Audit", text, parent=self)
 
+    # -- preparation progress ----------------------------------------------
+
+    def _start_progress(self) -> None:
+        self._stop_progress()
+        self._progress_queue = queue.Queue()
+        self._progress_active = True
+        self._progress_poll_id = self.after(100, self._poll_progress)
+
+    def _stop_progress(self) -> None:
+        self._progress_active = False
+        if self._progress_poll_id is not None:
+            try:
+                self.after_cancel(self._progress_poll_id)
+            except tk.TclError:
+                pass
+            self._progress_poll_id = None
+
+    def _post_progress(self, ticket: int, done: int, total: int, label: str) -> None:
+        # Called on the worker thread: only queue, never touch a Tk variable.
+        self._progress_queue.put((ticket, done, total, label))
+
+    def _poll_progress(self) -> None:
+        self._progress_poll_id = None
+        latest = None
+        while True:
+            try:
+                ticket, done, total, label = self._progress_queue.get_nowait()
+            except queue.Empty:
+                break
+            if ticket == self._prepare_ticket:
+                latest = (done, total, label)
+        if latest is not None:
+            self.status_var.set("Preparing %d/%d: %s"
+                                 % (latest[0], latest[1], latest[2]))
+        if self._progress_active:
+            self._progress_poll_id = self.after(100, self._poll_progress)
+
     def on_promote(self) -> None:
         state = getattr(self.app, "state", None)
         inputs = getattr(state, "inputs", None)
@@ -550,6 +607,7 @@ class InputsFrame(ttk.Frame):
             return
         self._invalidate_workers()
         ticket = self._prepare_ticket
+        self._start_progress()
         self.promote_button.configure(text="Promote (preparing the run…)",
                                       state="disabled")
         self.status_var.set("Preparing the run for %s…" % inputs.source.path.name)
@@ -557,6 +615,7 @@ class InputsFrame(ttk.Frame):
         def done(run) -> None:
             if ticket != self._prepare_ticket:
                 return
+            self._stop_progress()
             state.run = run
             state.findings = list(run.findings)
             recompute = getattr(state, "recompute_blockers", None)
@@ -575,6 +634,7 @@ class InputsFrame(ttk.Frame):
         def failed(exc) -> None:
             if ticket != self._prepare_ticket:
                 return
+            self._stop_progress()
             # A failed preparation must never leave an older run promotable.
             state.run = None
             state.findings = list(getattr(state, "findings", None) or ()) + [
@@ -588,4 +648,8 @@ class InputsFrame(ttk.Frame):
             if callable(log):
                 log(str(exc))
 
-        self._run(lambda cancel: flow.prepare_run(inputs, cancel=cancel), done, failed)
+        self._run(lambda cancel: flow.prepare_run(
+            inputs,
+            progress=lambda done, total, label: self._post_progress(
+                ticket, done, total, label),
+            cancel=cancel), done, failed)

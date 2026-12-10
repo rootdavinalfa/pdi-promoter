@@ -26,6 +26,9 @@ class TargetDictionary:
     connections: dict[str, TargetConnection] = field(default_factory=dict)
     referenced: tuple[str, ...] = ()
     conflicts: tuple[str, ...] = ()
+    # The parsed export, kept for the Inputs provenance card. repr=False mirrors
+    # flow.Inputs.source: the document carries every raw credential block.
+    source_document: document.SourceDocument | None = field(default=None, repr=False)
 
     def names(self) -> list[str]:
         return list(self.connections)
@@ -65,4 +68,4 @@ def load_target(path: Path) -> TargetDictionary:
             "repository export that defines the connections to use." % path.name)
     return TargetDictionary(path, source.kind, connections,
                             tuple(dict.fromkeys(r.name for r in source.references())),
-                            tuple(conflicts))
+                            tuple(conflicts), source)

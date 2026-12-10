@@ -116,7 +116,11 @@ def card_rows(doc: SourceDocument | None) -> list[tuple[str, str]]:
 
 def target_card_rows(target: TargetDictionary | None, sha256: str = "",
                       mtime_ns: int | None = None) -> list[tuple[str, str]]:
-    """The same fields for a target dictionary, which tracks only a subset."""
+    """Fallback fields for a TargetDictionary that carries no source document.
+
+    `load_target` now keeps the parsed SourceDocument, so Inputs renders the full
+    `card_rows`; only flow's zero-connection job-to-job fallback has no document.
+    """
     if target is None:
         return []
     modified = _time_text(mtime_ns / 1e9) if mtime_ns else _NOT_TRACKED
