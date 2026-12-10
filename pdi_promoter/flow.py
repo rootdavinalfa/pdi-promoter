@@ -381,8 +381,8 @@ def _per_connection(changed: Sequence[ArtifactDiff]) -> dict[str, int]:
 
 
 def _stage_artifact(writer: products.ProductWriter, run: PreparedRun,
-                    output_name: str) -> tuple[str, int]:
-    temp = writer.stage(output_name, b"")
+                    final_name: str) -> tuple[str, int]:
+    temp = writer.stage(final_name, b"")
     with open(temp, "wb") as stream:
         sink = _HashingSink(stream)
         run.plan.write_stream(run.inputs.source.data, sink)
@@ -394,21 +394,38 @@ def _stage_artifact(writer: products.ProductWriter, run: PreparedRun,
     return sink.digest.hexdigest(), sink.size
 
 
-def _stage_inventory(writer: products.ProductWriter, run: PreparedRun) -> None:
-    temp = writer.stage(_INVENTORY_NAME, b"")
+def _stage_inventory(writer: products.ProductWriter, run: PreparedRun,
+                     final_name: str) -> None:
+    temp = writer.stage(final_name, b"")
     xlsx.write_workbook(temp, xlsx.inventory_sheets(
         run.inventory,
         _connection_rows(run.inputs.source, run.inputs.target, run.effective),
         {"source_sha256": run.inputs.source.sha256}))
 
 
-def _stage_changes(writer: products.ProductWriter, run: PreparedRun) -> None:
+def _stage_changes(writer: products.ProductWriter, run: PreparedRun,
+                   final_name: str) -> None:
     rows = [[artifact.key.label(), ", ".join(artifact.connections),
              str(artifact.definitions), str(artifact.references),
              artifact.key.directory]
             for artifact in run.diff.changed()]
-    temp = writer.stage(_CHANGES_NAME, b"")
+    temp = writer.stage(final_name, b"")
     xlsx.write_workbook(temp, xlsx.changes_sheets(rows))
+
+
+def _resolve_products(writer: products.ProductWriter,
+                      names: Sequence[str]) -> list[str]:
+    """Final names for this run, conflict actions included.
+
+    ProductWriter.stage() resolves afresh, so the recorded actions are replayed
+    without asking the operator twice, and each stage uses the final name; a
+    keep-both suffix then lands in the report instead of the previous file's
+    name.
+    """
+    resolved = writer.resolve(names)
+    actions = {final.name: action for final, action in resolved}
+    writer.on_conflict = lambda name: actions.get(str(name), "cancel")
+    return [final.name for final, _action in resolved]
 
 
 def write_products(run: PreparedRun, product_dir: Path, output_name: str, operator: str,
@@ -431,17 +448,20 @@ def write_products(run: PreparedRun, product_dir: Path, output_name: str, operat
         product_names += [_INVENTORY_NAME, _CHANGES_NAME]
     product_names.append(_REPORT_NAME)
     try:
-        output_sha256, output_size = _stage_artifact(writer, run, output_name)
+        # Resolve every final name first: the report must name the files this
+        # run writes, including a keep-both timestamp suffix.
+        finals = _resolve_products(writer, product_names)
+        output_sha256, output_size = _stage_artifact(writer, run, finals[0])
         if inputs.mode == "repository":
-            _stage_inventory(writer, run)
-            _stage_changes(writer, run)
+            _stage_inventory(writer, run, finals[1])
+            _stage_changes(writer, run, finals[2])
         manifest = report.build_report(
             mode=inputs.mode,
             profile=inputs.profile,
             operator=operator,
             source=inputs.source,
             target=inputs.target,
-            output_name=output_name,
+            output_name=finals[0],
             output_sha256=output_sha256,
             output_size=output_size,
             # The effective map, never profile.connection_map: the GUI's inline
@@ -452,13 +472,13 @@ def write_products(run: PreparedRun, product_dir: Path, output_name: str, operat
             per_connection_artifacts=_per_connection(run.diff.changed()),
             changed=run.diff.changed(),
             findings=run.findings,
-            products=product_names,
+            products=finals,
             product_dir=folder,
             started_at=run.started_at or report.now_iso(),
             finished_at=report.now_iso(),
             inventory_summary=_inventory_summary(run.inventory),
         )
-        report.write_report(writer.stage(_REPORT_NAME, b""), manifest)
+        report.write_report(writer.stage(finals[-1], b""), manifest)
         return writer.commit()
     except BaseException:
         writer.abort()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -160,6 +161,54 @@ class FlowTest(helpers.TempDirTest):
             flow.write_products(run, self.tmp / "build", "ready_for_target.ktr", "op")
         self.assertIn("target changed on disk", str(caught.exception))
         self.assertFalse((self.tmp / "build").exists() and any((self.tmp / "build").iterdir()))
+
+    def test_keep_both_report_names_the_file_this_run_wrote(self):
+        first = flow.prepare_run(self.single())
+        flow.write_products(first, self.tmp / "build", "out.kjb", "op")
+        previous = hashlib.sha256((self.tmp / "build" / "out.kjb").read_bytes()).hexdigest()
+        other_target = helpers.make_target_file(
+            self.tmp, connections=(("DB_Cinnamon", "10.23.20.231"),), name="TT2")
+        second = flow.prepare_run(flow.load_inputs(
+            "single", self.src_path, other_target, self.profile))
+        written = flow.write_products(
+            second, self.tmp / "build", "out.kjb", "op",
+            on_conflict=lambda name: "keep")
+        self.assertNotEqual(written[0].name, "out.kjb")
+        manifest = json.loads(written[1].read_text())
+        self.assertEqual(manifest["output"]["filename"], written[0].name)
+        self.assertEqual(manifest["output"]["sha256"],
+                         hashlib.sha256(written[0].read_bytes()).hexdigest())
+        self.assertEqual(manifest["output"]["size"], written[0].stat().st_size)
+        self.assertNotEqual(manifest["output"]["sha256"], previous)
+        self.assertEqual(manifest["products"], [path.name for path in written])
+        for name in manifest["products"]:
+            self.assertTrue((self.tmp / "build" / name).is_file(), name)
+
+    def test_keep_both_repository_names_all_four_products(self):
+        source = fixtures.repo_xml(
+            transformations=[fixtures.trans_xml(
+                name="T1", directory="/d", connections=(("DB", "10.23.30.74"),))])
+        repo_path = fixtures.write(self.tmp, "repo.xml", source)
+        tgt_path = helpers.make_target_file(
+            self.tmp, connections=(("DB", "10.23.20.230"),))
+        inputs = flow.load_inputs(
+            "repository", repo_path, tgt_path,
+            profiles.Profile(name="p", connection_map={"DB": "DB"}))
+        flow.write_products(flow.prepare_run(inputs), self.tmp / "build",
+                            "ready_for_target_repository.xml", "op")
+        written = flow.write_products(
+            flow.prepare_run(inputs), self.tmp / "build",
+            "ready_for_target_repository.xml", "op",
+            on_conflict=lambda name: "keep")
+        self.assertEqual(len(written), 4)
+        self.assertNotIn("ready_for_target_repository.xml", [p.name for p in written])
+        manifest = json.loads(written[-1].read_text())
+        self.assertEqual(manifest["output"]["filename"], written[0].name)
+        self.assertEqual(manifest["output"]["sha256"],
+                         hashlib.sha256(written[0].read_bytes()).hexdigest())
+        self.assertEqual(manifest["products"], [path.name for path in written])
+        for name in manifest["products"]:
+            self.assertTrue((self.tmp / "build" / name).is_file(), name)
 
     def test_product_folder_cannot_overwrite_the_input(self):
         inputs = self.single()
