@@ -14,9 +14,9 @@ _SQL_TABLE = re.compile(r"\b(?:FROM|JOIN)\s+([^\s,;()]+)", re.IGNORECASE)
 _SQL_UPDATE_TARGET = re.compile(r"\bUPDATE\s+([^\s,;()]+)", re.IGNORECASE)
 _SQL_OUTPUT_TARGET = re.compile(
     r"\b(?:INSERT\s+INTO|TRUNCATE(?:\s+TABLE)?)\s+([^\s,;()]+)", re.IGNORECASE)
-# shortcut: strips "--" inside string literals too; upgrade to a quote-aware
-# lexer if a literal ever contains that sequence.
-_SQL_COMMENT = re.compile(r"--[^\n]*")
+# shortcut: strips comment markers inside string literals too; upgrade to a
+# quote-aware lexer if a literal ever contains "--" or "/*".
+_SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
 
 _INPUT_VERBS = frozenset(("DELETE", "UPDATE", "SELECT"))
 _OUTPUT_VERBS = frozenset(("TRUNCATE", "INSERT"))
@@ -147,19 +147,43 @@ def _span_text(data: bytes, span, path: str) -> str:
 
 def build_inventory(document: SourceDocument) -> Inventory:
     scan = document.scan
-    invocations = {}
+    transformation_dirs = {}
+    for artifact in scan.artifacts:
+        if artifact.kind != "transformation":
+            continue
+        name = artifact.meta.get("name", "")
+        directory = artifact.meta.get("directory", "")
+        if directory not in transformation_dirs.setdefault(name, []):
+            transformation_dirs[name].append(directory)
+
+    invocations = []
     for artifact in scan.artifacts:
         if artifact.kind != "job":
             continue
         job_name = artifact.meta.get("name", "")
+        job_directory = artifact.meta.get("directory", "")
         for index in artifact.step_indices:
             step = scan.steps[index]
             if step.fields.get("type") != "TRANS":
                 continue
             transname = step.fields.get("transname", "")
-            if transname:
-                invocations.setdefault(transname, []).append(
-                    (_span_text(document.data, step, "directory"), job_name))
+            if not transname:
+                continue
+            directory = _span_text(document.data, step, "directory")
+            if directory == _CURRENT_DIRECTORY:
+                directory = job_directory
+            invocations.append((transname, directory, job_name))
+
+    # An invocation links to the artifact in its directory; when none exists
+    # there, it can only mean the one transformation with that name, if any.
+    callers_by_artifact = {}
+    for transname, directory, job_name in invocations:
+        directories = transformation_dirs.get(transname, ())
+        if directory not in directories:
+            if len(directories) != 1:
+                continue
+            directory = directories[0]
+        callers_by_artifact.setdefault((transname, directory), []).append(job_name)
 
     rows = []
     all_inputs = set()
@@ -174,7 +198,7 @@ def build_inventory(document: SourceDocument) -> Inventory:
             step = scan.steps[index]
             step_inputs, step_outputs, step_dynamic = _step_tables(step.fields)
             if step.fields.get("type") in _OUTPUT_STEP_TYPES and not step_outputs:
-                table = _span_text(document.data, step, ".//table")
+                table = _span_text(document.data, step, "lookup/table")
                 if table:
                     step_outputs, step_dynamic = _collect([table])
             for table in step_inputs:
@@ -186,10 +210,7 @@ def build_inventory(document: SourceDocument) -> Inventory:
             dynamic |= step_dynamic
         schedule = key.name
         if artifact.kind == "transformation":
-            callers = sorted({
-                job for directory, job in invocations.get(key.name, [])
-                if directory == _CURRENT_DIRECTORY or directory == key.directory
-            })
+            callers = sorted(set(callers_by_artifact.get((key.name, key.directory), ())))
             if callers:
                 schedule = ", ".join(callers)
         rows.append(InventoryRow(

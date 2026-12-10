@@ -64,6 +64,18 @@ class TablesFromSqlTest(unittest.TestCase):
             "SELECT * FROM real_t -- GET issue DATE FROM phantom\nJOIN other_t o ON 1=1")
         self.assertEqual(tables, ["real_t", "other_t"])
 
+    def test_block_comments_are_not_tables(self):
+        tables, dyn = introspection.tables_from_sql(
+            "SELECT * FROM real_t /* inner join dead_t on 1=1 */ WHERE x=1")
+        self.assertEqual(tables, ["real_t"])
+        self.assertEqual(dyn, 0)
+
+    def test_multiline_block_comments_are_not_tables(self):
+        tables, _ = introspection.tables_from_sql(
+            "SELECT * FROM real_t /*\nJOIN dead_t ON 1=1\nJOIN dead_u ON 1=1\n*/"
+            " JOIN live_t l ON 1=1")
+        self.assertEqual(tables, ["real_t", "live_t"])
+
 
 class ExecSqlDirectionTest(unittest.TestCase):
     def test_execsql_direction(self):
@@ -81,6 +93,12 @@ class ExecSqlDirectionTest(unittest.TestCase):
         self.assertEqual(introspection.execsql_direction("DROP TABLE t"), "unknown")
         self.assertEqual(introspection.execsql_direction("-- only a comment"), "unknown")
         self.assertEqual(introspection.execsql_direction(""), "unknown")
+
+    def test_block_comment_before_verb_is_stripped(self):
+        self.assertEqual(introspection.execsql_direction("/* c */ DELETE FROM t"), "input")
+        self.assertEqual(
+            introspection.execsql_direction("/* multi\nline */\nTRUNCATE TABLE t"),
+            "output")
 
 
 class IntrospectionTest(helpers.TempDirTest):
@@ -182,10 +200,47 @@ class IntrospectionTest(helpers.TempDirTest):
         j3 = fixtures.job_xml(name="J3", entries=[
             {"type": "TRANS", "name": "c3", "transname": "T1", "directory": "/other"}])
         inv = self.inventory(transformations=[trans], jobs=[j2, j1, j3])
-        self.assertEqual(inv.rows[0].schedule_name, "J1, J2")
+        # T1 is unique repository-wide, so J3's directory mismatch still links.
+        self.assertEqual(inv.rows[0].schedule_name, "J1, J2, J3")
         self.assertEqual(inv.rows[1].schedule_name, "J2")
         self.assertEqual(inv.rows[2].schedule_name, "J1")
         self.assertEqual(inv.rows[3].schedule_name, "J3")
+
+    def test_placeholder_resolves_to_job_directory(self):
+        transformations = [_trans_xml("T1", "/a"), _trans_xml("T1", "/b")]
+        job = fixtures.job_xml(name="J1", directory="/a", entries=[
+            {"type": "TRANS", "name": "c", "transname": "T1",
+             "directory": "${Internal.Entry.Current.Directory}"}])
+        inv = self.inventory(transformations=transformations, jobs=[job])
+        self.assertEqual(inv.rows[0].schedule_name, "J1")
+        self.assertEqual(inv.rows[1].schedule_name, "T1")
+
+    def test_explicit_entry_directory_is_honoured(self):
+        transformations = [_trans_xml("T1", "/entry"), _trans_xml("T1", "/job")]
+        explicit = fixtures.job_xml(name="J1", directory="/job", entries=[
+            {"type": "TRANS", "name": "c", "transname": "T1", "directory": "/entry"}])
+        placeholder = fixtures.job_xml(name="J2", directory="/job", entries=[
+            {"type": "TRANS", "name": "c", "transname": "T1",
+             "directory": "${Internal.Entry.Current.Directory}"}])
+        inv = self.inventory(transformations=transformations, jobs=[explicit, placeholder])
+        self.assertEqual(inv.rows[0].schedule_name, "J1")
+        self.assertEqual(inv.rows[1].schedule_name, "J2")
+
+    def test_duplicate_name_not_linked_across_directories(self):
+        transformations = [_trans_xml("T1", "/a"), _trans_xml("T1", "/b")]
+        job = fixtures.job_xml(name="J1", directory="/c", entries=[
+            {"type": "TRANS", "name": "c", "transname": "T1",
+             "directory": "${Internal.Entry.Current.Directory}"}])
+        inv = self.inventory(transformations=transformations, jobs=[job])
+        self.assertEqual(inv.rows[0].schedule_name, "T1")
+        self.assertEqual(inv.rows[1].schedule_name, "T1")
+
+    def test_unique_name_in_a_different_directory_is_linked(self):
+        trans = _trans_xml("T1", "/real")
+        job = fixtures.job_xml(name="J1", directory="/job", entries=[
+            {"type": "TRANS", "name": "c", "transname": "T1", "directory": "/stale"}])
+        inv = self.inventory(transformations=[trans], jobs=[job])
+        self.assertEqual(inv.rows[0].schedule_name, "J1")
 
     def test_uninvoked_transformation_keeps_own_name(self):
         inv = self.inventory(transformations=[_trans_xml("T9")])
@@ -197,6 +252,25 @@ class IntrospectionTest(helpers.TempDirTest):
                 b"<lookup><table>out_t</table></lookup></step></transformation>")
         doc = document.load_source(fixtures.write(self.tmp, "t.ktr", data), "single")
         inv = introspection.build_inventory(doc)
+        self.assertEqual(inv.rows[0].outputs, ("out_t",))
+
+    def test_nested_table_outside_lookup_is_ignored(self):
+        data = (b"<transformation><info><name>T1</name><directory>/d</directory></info>"
+                b"<step><name>U</name><type>Update</type>"
+                b"<other><table>not_an_output</table></other></step></transformation>")
+        doc = document.load_source(fixtures.write(self.tmp, "t.ktr", data), "single")
+        inv = introspection.build_inventory(doc)
+        self.assertEqual(inv.rows[0].outputs, ())
+
+    def test_execsql_block_comment_does_not_drop_its_table(self):
+        steps = [
+            {"name": "in", "type": "ExecSQL",
+             "sql": "/* cleanup */ DELETE FROM in_t WHERE x = 1"},
+            {"name": "out", "type": "ExecSQL",
+             "sql": "/* multi\nline */\nTRUNCATE TABLE out_t"},
+        ]
+        inv = self.inventory(transformations=[_trans_xml(steps=steps)])
+        self.assertEqual(inv.rows[0].inputs, ("in_t",))
         self.assertEqual(inv.rows[0].outputs, ("out_t",))
 
     def test_rows_follow_document_order(self):
