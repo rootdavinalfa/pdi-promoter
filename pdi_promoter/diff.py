@@ -116,10 +116,14 @@ class DiffModel:
 def _source_names(document: SourceDocument):
     """Locate each definition's and each reference's source name by offset."""
     definition_spans = [c for c in document.scan.connections if c.is_definition]
+    blocks = document.definitions()
+    if len(blocks) != len(definition_spans):
+        raise ValueError("definition blocks and spans disagree (%d vs %d)"
+                         % (len(blocks), len(definition_spans)))
     # definitions() walks the scan in order, so the nth block belongs to the
     # nth definition span; block offsets are the span starts by construction.
     definitions = {span.start: definition.name.strip() for definition, span in
-                   zip(document.definitions(), definition_spans)}
+                   zip(blocks, definition_spans)}
     references = [c for c in document.scan.connections if not c.is_definition]
     return definitions, references, [span.start for span in references]
 

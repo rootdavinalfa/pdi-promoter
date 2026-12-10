@@ -47,6 +47,24 @@ class DiffModelTest(helpers.TempDirTest):
         self.assertEqual(self.model.filter_connection("DB_OTHER"), [])
         self.assertEqual(self.model.filter_connection("db_cinnamon_dev"), [])
 
+    def test_reference_only_change_names_the_source_connection(self):
+        # The definition already carries the target name, so the only splice is
+        # the reference; a definition-only attribution path would miss it.
+        data = fixtures.trans_xml(
+            name="RefOnly",
+            connections=(("DB_Cinnamon", "10.23.30.74"),),
+            steps=(("Read", "TableInput", "DB_Cinnamon_Dev"),))
+        doc = document.load_source(fixtures.write(self.tmp, "ref.ktr", data), "single")
+        plan = rewrite.plan_document(doc, self.target, {"DB_Cinnamon_Dev": "DB_Cinnamon"})
+        self.assertEqual([s.kind for s in plan.splices], ["reference"])
+        model = diff.DiffModel.build(doc, plan)
+        artifact = model.artifacts[0]
+        self.assertEqual((artifact.definitions, artifact.references), (0, 1))
+        self.assertEqual(artifact.connections, ("DB_Cinnamon_Dev",))
+        self.assertEqual([a.key.name for a in model.filter_connection("DB_Cinnamon_Dev")],
+                         ["RefOnly"])
+        self.assertEqual(artifact.status, "changed")
+
     def test_changes_only_hides_context(self):
         text = self.model.artifacts[0].unified(self.doc.data, self.plan, changes_only=True)
         for line in text.splitlines():
@@ -125,6 +143,14 @@ class DiffErrorTest(helpers.TempDirTest):
         plan = rewrite.RewritePlan([rewrite.Splice(0, 5, b"x", "definition")], {})
         with self.assertRaises(AssertionError):
             diff.DiffModel.build(self.doc, plan)
+
+    def test_definition_blocks_and_spans_must_pair_up(self):
+        # A definitions() change that dropped a block would otherwise shift
+        # every later splice onto the previous connection's name.
+        self.doc.definitions = lambda: []
+        with self.assertRaises(ValueError) as caught:
+            diff.DiffModel.build(self.doc, rewrite.RewritePlan([], {}))
+        self.assertIn("0 vs 1", str(caught.exception))
 
 
 class RealExportTest(unittest.TestCase):
