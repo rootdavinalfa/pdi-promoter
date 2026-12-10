@@ -273,6 +273,37 @@ class FlowTest(helpers.TempDirTest):
         self.assertEqual(self.src_path.read_bytes(), before)
         self.assertFalse((self.tmp / "build").exists())
 
+    def test_product_folder_inside_an_input_area_is_refused(self):
+        run = flow.prepare_run(self.single())
+        area = self.tmp / "work" / "source"
+        with mock.patch.object(flow.paths, "work_source_dir", return_value=area):
+            for folder in (area, area / "nested"):
+                with self.subTest(folder=folder):
+                    with self.assertRaises(document.InputError) as caught:
+                        flow.write_products(run, folder, "ready_for_target.ktr", "op")
+                    self.assertIn("input area", str(caught.exception))
+        self.assertFalse(area.exists())
+
+    def test_advisory_path_gates_reach_the_run(self):
+        source = fixtures.repo_xml(transformations=[fixtures.trans_xml(
+            name="T1", directory="/repo/Moved",
+            connections=(("DB", "10.23.30.74"),))])
+        repo_path = fixtures.write(self.tmp, "repo.xml", source)
+        target = helpers.make_target_file(
+            self.tmp, connections=(("DB", "10.23.20.230"),))
+        profile = profiles.Profile(
+            name="p", connection_map={"DB": "DB"},
+            extra={"scheduled_paths": ["/repo/Schedule"],
+                   "repository_root": "/repo/Schedule"})
+        run = flow.prepare_run(flow.load_inputs(
+            "repository", repo_path, target, profile))
+        by_code = {finding.code: finding for finding in run.findings}
+        self.assertIn("schedule_path", by_code)
+        self.assertIn("outside_root", by_code)
+        self.assertEqual(by_code["schedule_path"].severity, "warning")
+        self.assertEqual(by_code["outside_root"].severity, "warning")
+        self.assertEqual(flow.promote_blockers(run, True, True), [])
+
     def test_diff_tab_requirement_is_repository_only(self):
         single = flow.prepare_run(self.single())
         self.assertEqual(flow.promote_blockers(single, True, False), [])

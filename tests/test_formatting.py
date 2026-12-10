@@ -203,6 +203,40 @@ class InputsFrameTest(helpers.TempDirTest):
             root.destroy()
 
     @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
+    def test_mapping_errors_do_not_block_the_review_navigation(self):
+        import tkinter as tk
+
+        from pdi_promoter import flow
+        from pdi_promoter.gui import inputs
+
+        # An empty profile maps nothing, so every connection is an unmapped
+        # error: exactly what the Review Mapping tab exists to fix.
+        profile = profiles.Profile(name="p")
+        state = AppState(settings=Settings(), profiles=[profile], profile=profile)
+        app = _WorkerApp(state, home=self.tmp)
+        source = helpers.make_doc(self.tmp, connections=(("DB_Cinnamon_Dev", "10.23.30.74"),))
+        target = helpers.make_target(self.tmp)
+        state.set_inputs(flow.load_inputs("single", source.path, target.path, profile))
+        self.assertIn("unmapped", [finding.code for finding in state.findings])
+        state.confirmed = True
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            frame = inputs.InputsFrame(root, app)
+            frame.refresh()
+            self.assertEqual(str(frame.promote_button.cget("state")), "normal")
+            self.assertEqual(frame.promote_button.cget("text"), "Promote")
+
+            # The input guards are not Review's to fix and stay disabled.
+            state.set_inputs(flow.load_inputs("single", source.path, source.path, profile))
+            state.confirmed = True
+            frame.refresh()
+            self.assertEqual(str(frame.promote_button.cget("state")), "disabled")
+            self.assertIn("same_file", frame.promote_button.cget("text"))
+        finally:
+            root.destroy()
+
+    @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
     def test_target_card_has_the_full_fr11_fields_and_no_credential(self):
         import tkinter as tk
 

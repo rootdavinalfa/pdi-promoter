@@ -1,12 +1,24 @@
 from __future__ import annotations
 
 import difflib
+import re
 from bisect import bisect_right
 from dataclasses import dataclass
 
 from .document import SourceDocument
 from .model import ArtifactKey
 from .rewrite import RewritePlan
+
+# A copied or saved hunk is evidence, so only the secret value is destroyed:
+# every line, prefix and indentation stays exactly as displayed.
+_PASSWORD = re.compile(r"(<password>).*?(</password>)", re.DOTALL | re.IGNORECASE)
+_ENCRYPTED = re.compile(r"Encrypted\s+\S+", re.IGNORECASE)
+
+
+def redact(text: str) -> str:
+    """Destroy password values in a diff sunk to the clipboard or a file."""
+    text = _PASSWORD.sub(r"\g<1>***\g<2>", text)
+    return _ENCRYPTED.sub("Encrypted ***", text)
 
 
 @dataclass
@@ -109,7 +121,7 @@ class DiffModel:
         for artifact in self.changed():
             text = artifact.unified(data, plan)
             if text:
-                sections.append("=== %s ===\n%s" % (artifact.key.label(), text))
+                sections.append("=== %s ===\n%s" % (artifact.key.label(), redact(text)))
         return "\n\n".join(sections)
 
 

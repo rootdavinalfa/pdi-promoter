@@ -103,6 +103,16 @@ class GuiSmokeTest(helpers.TempDirTest):
         _pump(app, lambda: bool(results))
         self.assertEqual(results[-1], "done")
 
+    def test_corrupt_settings_and_profile_do_not_kill_the_window(self):
+        (self.tmp / "settings.json").write_text("{", encoding="utf-8")
+        profiles = self.tmp / "profiles"
+        profiles.mkdir()
+        (profiles / "broken.json").write_text("{", encoding="utf-8")
+        app = self.make_app()
+        self.assertEqual(app.state.profile.name, "")
+        self.assertEqual(app.state.mode, "single")
+        self.assertIn("not valid JSON", app.header_var.get())
+
     def test_worker_reports_errors_and_cancels(self):
         app = self.make_app()
         errors = []

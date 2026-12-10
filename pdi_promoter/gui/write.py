@@ -350,6 +350,8 @@ class WriteFrame(ttk.Frame):
         self.status_label.configure(
             text="Wrote %d file%s to %s."
             % (len(written), "" if len(written) == 1 else "s", folder))
+        # The successful run is over: this is how the operator starts the next one.
+        self.reload_button.configure(state="normal")
         if self._can_open():
             self.open_button.configure(state="normal")
         self._refresh_promote()

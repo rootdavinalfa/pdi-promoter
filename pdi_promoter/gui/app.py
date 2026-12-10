@@ -42,8 +42,19 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Escape>", lambda _event: self.cancel_worker())
 
-        loaded = settings.load_settings(home)
-        known = profiles.list_profiles(paths.profiles_dir(home))
+        # A broken settings file or profile must not kill the window before it
+        # exists: start from defaults and keep the message visible in the header.
+        self._startup_warnings: list[str] = []
+        try:
+            loaded = settings.load_settings(home)
+        except InputError as exc:
+            loaded = settings.Settings()
+            self._startup_warnings.append(str(exc))
+        try:
+            known = profiles.list_profiles(paths.profiles_dir(home))
+        except InputError as exc:
+            known = []
+            self._startup_warnings.append(str(exc))
         chosen = next((item for item in known if item.name == loaded.last_profile), None)
         if chosen is None and known:
             chosen = known[0]
@@ -114,7 +125,10 @@ class App(tk.Tk):
 
     def refresh_header(self) -> None:
         name = self.state.profile.name or "(no profile)"
-        self.header_var.set("Profile: %s    Mode: %s" % (name, self.state.mode))
+        text = "Profile: %s    Mode: %s" % (name, self.state.mode)
+        if self._startup_warnings:
+            text += "    Setup: %s" % "; ".join(self._startup_warnings)
+        self.header_var.set(text)
 
     # -- worker ----------------------------------------------------------
 

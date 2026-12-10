@@ -227,6 +227,12 @@ class InputsFrame(ttk.Frame):
         findings = list(getattr(state, "findings", None) or ())
         if not findings and subject is not None:
             findings = list(getattr(subject, "findings", None) or ())
+        # Mapping findings are what the Review screen exists to fix: this button
+        # only navigates there, so they must never gate it. The input guards
+        # (same_file, same_environment, profile_direction, stale_input) have no
+        # downstream fix and stay here.
+        findings = [finding for finding in findings
+                    if finding.code not in flow._MAPPING_CODES]
         if subject is None:
             blockers = ["load the source and target"]
         else:

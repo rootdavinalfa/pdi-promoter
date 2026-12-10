@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree
 from xml.parsers import expat
@@ -31,7 +31,8 @@ class ConnDef:
     type: str
     access: str
     port: str
-    block: bytes
+    # The block carries the encrypted password; repr() must never print it.
+    block: bytes = field(repr=False)
     artifact: int
 
 
@@ -77,6 +78,11 @@ class SourceDocument:
     mtime: float
     kind: str
     scan: xmlscan.ScanResult
+
+    def __repr__(self) -> str:
+        # The default dataclass repr would print every raw credential block.
+        return ("SourceDocument(path=%r, kind=%r, size=%r, sha256=%r)"
+                % (self.path, self.kind, self.size, self.sha256))
 
     def artifact_key(self, i: int) -> ArtifactKey:
         span = self.scan.artifacts[i]

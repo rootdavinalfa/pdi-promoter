@@ -207,6 +207,8 @@ class WriteFrameTest(helpers.TempDirTest):
             self.assertTrue(any(str(path) in line for line in app.log_lines))
         self.assertIn("ready_for_target.ktr", frame.result_label.cget("text"))
         self.assertEqual(str(frame.open_button.cget("state")), "normal")
+        # The run is over: Reload inputs is the way to start the next one.
+        self.assertEqual(str(frame.reload_button.cget("state")), "normal")
 
         self.assertEqual(state.settings.product_dir, str(folder))
         self.assertEqual(state.settings.operator, frame.operator_var.get())

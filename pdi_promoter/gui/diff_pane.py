@@ -5,7 +5,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from .. import paths
-from ..diff import DiffModel
+from ..diff import DiffModel, redact
 from ..document import SourceDocument
 from ..rewrite import RewritePlan
 from . import viewmodels
@@ -183,7 +183,7 @@ class DiffTab(ttk.Frame):
         if combined:
             path = folder / "diff_report.txt"
             path.write_text(
-                self.model.combined_report(self.document.data, self.plan),
+                redact(self.model.combined_report(self.document.data, self.plan)),
                 encoding="utf-8")
             return [path]
         written = []
@@ -197,7 +197,7 @@ class DiffTab(ttk.Frame):
             used.add(name)
             path = folder / name
             path.write_text(
-                artifact.unified(self.document.data, self.plan),
+                redact(artifact.unified(self.document.data, self.plan)),
                 encoding="utf-8")
             written.append(path)
         return written
@@ -348,9 +348,11 @@ class DiffTab(ttk.Frame):
             return          # show()/show_artifact() already rendered it
         self._render_artifact(item)
 
-    def _copy(self) -> None:
+    def _copy(self) -> str:
+        text = redact(self._text_value)
         self.clipboard_clear()
-        self.clipboard_append(self._text_value)
+        self.clipboard_append(text)
+        return text
 
     def _save(self) -> None:
         folder = filedialog.askdirectory(parent=self, title="Save diff",

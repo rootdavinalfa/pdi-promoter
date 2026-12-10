@@ -144,6 +144,14 @@ class SourceDocumentTest(helpers.TempDirTest):
         self.assertIn(b"&amp;", d.block)
         self.assertEqual(d.name, "A & B")
 
+    def test_repr_never_shows_a_credential(self):
+        doc = self.load(fixtures.trans_xml(connections=(("DB", "10.23.30.74"),)))
+        self.assertNotIn("Encrypted", repr(doc))
+        self.assertNotIn("Encrypted", repr(doc.definitions()[0]))
+        self.assertNotIn("2be98afc", repr(doc.definitions()[0]))
+        self.assertIn("path=", repr(doc))
+        self.assertIn(doc.sha256, repr(doc))
+
     def test_definition_fields_are_decoded(self):
         doc = self.load(fixtures.trans_xml(connections=(("A &amp; B", "10.23.30.74"),)))
         d = doc.definitions()[0]

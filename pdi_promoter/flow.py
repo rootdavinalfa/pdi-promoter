@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Sequence
 
-from . import (gates, matching, products, profiles, report, repository, rewrite,
-               targetdict, xlsx)
+from . import (gates, matching, paths, products, profiles, report, repository,
+               rewrite, targetdict, xlsx)
 from .diff import ArtifactDiff, DiffModel
 from .document import InputError, SourceDocument, load_source
 from .introspection import Inventory
@@ -277,7 +277,9 @@ def prepare_run(inputs: Inputs, progress: Callable[[int, int, str], None] | None
 
     findings += gates.check_leaks(
         _connection_fragments(inputs.source, plan), profiles.patterns_for(inputs.profile))
-    findings += gates.check_artifacts(inputs.source)
+    findings += gates.check_artifacts(
+        inputs.source, inputs.profile.extra.get("repository_root"))
+    findings += gates.check_schedule_paths(inputs.source, inputs.profile)
     findings += gates.check_sql_schemas(inputs.source)
     findings += _verify_plan(inputs.source, plan)
     return PreparedRun(inputs, effective, plan, model, inventory, findings, started_at)
@@ -432,6 +434,13 @@ def write_products(run: PreparedRun, product_dir: Path, output_name: str, operat
                    on_conflict=None) -> list[Path]:
     inputs = run.inputs
     folder = Path(product_dir)
+    # work/source and work/target are inputs; FR-6 and FR-10 both say no output
+    # may ever land in them. resolve() catches "..", symlinks and case aliases.
+    resolved = folder.resolve()
+    for input_dir in (paths.work_source_dir(), paths.work_target_dir()):
+        root = input_dir.resolve()
+        if resolved == root or root in resolved.parents:
+            raise InputError("the product folder is an input area; choose another folder")
     output_name = str(output_name)
     product_names = [output_name]
     if inputs.mode == "repository":

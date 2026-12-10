@@ -12,8 +12,8 @@ _COLUMNS = ("termination", "schedule", "inputs", "outputs", "directory")
 _HEADINGS = ("Termination Name", "Job / Schedule Name", "Table Input",
              "Table Output", "Path")
 _WIDTHS = (40, 40, 50, 50, 60)
-_CSV_NAME = "artifact_inventory.csv"
-_XLSX_NAME = "artifact_inventory.xlsx"
+_CSV_NAME = "artifact_inventory_export.csv"
+_XLSX_NAME = "artifact_inventory_export.xlsx"
 
 
 class InventoryTab(ttk.Frame):
@@ -46,6 +46,11 @@ class InventoryTab(ttk.Frame):
 
         self.summary = ttk.Label(self, text="No repository inventory.")
         self.summary.pack(side="bottom", fill="x", padx=2, pady=2)
+
+        # A Treeview renders only the first line of a newline-joined cell, so
+        # the selected row's full list lives here (FR-7).
+        self.detail = tk.Text(self, height=4, wrap="word", state="disabled")
+        self.detail.pack(side="bottom", fill="x", padx=2)
 
         self.tree = ttk.Treeview(self, columns=_COLUMNS, show="headings",
                                  selectmode="browse", takefocus=True)
@@ -108,12 +113,21 @@ class InventoryTab(ttk.Frame):
             records.sort(key=lambda record: record[0][index].casefold(),
                          reverse=self._sort_reverse)
         self.tree.delete(*self.tree.get_children())
+        self._show_detail(None)
         self._display = [record[0] for record in records]
         self._iid_labels = {}
         for index, (row, label) in enumerate(records):
             iid = "row:%d" % index
             self._iid_labels[iid] = label
             self.tree.insert("", "end", iid=iid, values=row)
+
+    def _show_detail(self, values) -> None:
+        self.detail.configure(state="normal")
+        self.detail.delete("1.0", "end")
+        if values is not None:
+            self.detail.insert("1.0", "Table Input:\n%s\n\nTable Output:\n%s"
+                               % (values[2] or "(none)", values[3] or "(none)"))
+        self.detail.configure(state="disabled")
 
     def _sort_by(self, column: str) -> None:
         if self._sort_column == column:
@@ -124,10 +138,13 @@ class InventoryTab(ttk.Frame):
         self._rebuild()
 
     def _on_select(self, _event) -> None:
-        if self.on_focus_artifact is None:
-            return
         selected = self.tree.selection()
         if not selected:
+            return
+        # values keeps the cell's embedded newlines even though the row
+        # renders only its first line.
+        self._show_detail(self.tree.item(selected[0], "values"))
+        if self.on_focus_artifact is None:
             return
         label = self._iid_labels.get(selected[0])
         if label:

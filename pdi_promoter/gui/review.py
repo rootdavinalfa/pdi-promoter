@@ -30,6 +30,9 @@ class ReviewFrame(ttk.Frame):
         self.profile_label = ttk.Label(header, text="Profile: (none)",
                                        font=("TkDefaultFont", 11, "bold"))
         self.profile_label.pack(side="left")
+        self.back_button = ttk.Button(header, text="Back to inputs",
+                                      command=self._back_to_inputs)
+        self.back_button.pack(side="left", padx=(8, 0))
         self.promote_button = ttk.Button(header, text="Promote (blocked: load the inputs)",
                                          command=self._on_promote)
         self.promote_button.pack(side="right")
@@ -333,3 +336,6 @@ class ReviewFrame(ttk.Frame):
         show = getattr(self.app, "show", None)
         if callable(show):
             show("write")
+
+    def _back_to_inputs(self) -> None:
+        self.app.show("inputs")

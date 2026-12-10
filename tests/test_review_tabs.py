@@ -225,6 +225,52 @@ class DiffTabTest(helpers.TempDirTest):
         finally:
             root.destroy()
 
+    @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
+    def test_copy_and_save_redact_both_password_values(self):
+        import tkinter as tk
+
+        source_data = fixtures.trans_xml(
+            name="T1", connections=(("DB_Cinnamon_Dev", "10.23.30.74"),))
+        target_data = fixtures.trans_xml(
+            connections=(("DB_Cinnamon", "10.23.20.230"),)).replace(
+                b"Encrypted 2be98afc", b"Encrypted TARGETONLYSECRET")
+        target_path = fixtures.write(self.tmp, "redact-target.xml", target_data)
+        profile = profiles.Profile(
+            name="p", connection_map={"DB_Cinnamon_Dev": "DB_Cinnamon"})
+        run = flow.prepare_run(flow.load_inputs(
+            "single", fixtures.write(self.tmp, "redact-source.xml", source_data),
+            target_path, profile))
+        secrets = ("2be98afc", "TARGETONLYSECRET", "Encrypted")
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            tab = diff_pane.DiffTab(root)
+            tab.show(run.diff, run.inputs.source, run.plan)
+            root.update_idletasks()
+            pane = tab.text.get("1.0", "end-1c")
+            # FR-8: the pane keeps the block verbatim, both sides of the swap.
+            self.assertIn("Encrypted 2be98afc", pane)
+            self.assertIn("Encrypted TARGETONLYSECRET", pane)
+
+            copied = tab._copy()
+            for secret in secrets:
+                self.assertNotIn(secret, copied)
+            self.assertEqual(len(copied.splitlines()), len(pane.splitlines()))
+            self.assertIn("-    <password>***</password>", copied)
+            self.assertIn("+    <password>***</password>", copied)
+
+            folder = self.tmp / "redacted"
+            written = tab.save_diff(folder, combined=False)
+            written += tab.save_diff(folder, combined=True)
+            self.assertEqual(len(written), 2)
+            for path in written:
+                text = path.read_text(encoding="utf-8")
+                for secret in secrets:
+                    self.assertNotIn(secret, text)
+                self.assertIn("<password>***</password>", text)
+        finally:
+            root.destroy()
+
 
 class InventoryTabTest(helpers.TempDirTest):
     @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
@@ -248,10 +294,32 @@ class InventoryTabTest(helpers.TempDirTest):
             self.assertIn("Termination Name", rows[0])
             # A multi-table cell keeps its embedded newline inside the quoted cell.
             self.assertEqual(rows[1][2], "conv_wood_red0_reject\nconv_log_job")
-            self.assertEqual(path.name, "artifact_inventory.csv")
+            self.assertEqual(path.name, "artifact_inventory_export.csv")
             workbook = tab.export(self.tmp, "xlsx")
             self.assertEqual(workbook.suffix, ".xlsx")
+            self.assertEqual(workbook.name, "artifact_inventory_export.xlsx")
             self.assertTrue(workbook.read_bytes().startswith(b"PK"))
+        finally:
+            root.destroy()
+
+    @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
+    def test_selection_shows_the_full_table_lists(self):
+        import tkinter as tk
+
+        inventory = _inventory(self.tmp)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            tab = inventory_tab.InventoryTab(root)
+            tab.show(inventory)
+            iid = tab.tree.get_children()[0]
+            tab.tree.selection_set(iid)
+            tab.tree.event_generate("<<TreeviewSelect>>")
+            root.update()
+            detail = tab.detail.get("1.0", "end-1c")
+            self.assertIn("conv_wood_red0_reject", detail)
+            self.assertIn("conv_log_job", detail)
+            self.assertEqual(str(tab.detail.cget("state")), "disabled")
         finally:
             root.destroy()
 
@@ -311,6 +379,31 @@ class ReviewFrameTabsTest(helpers.TempDirTest):
             self.assertEqual(frame.notebook.select(), str(frame.diff_tab))
             self.assertEqual(frame.diff_tab._current,
                              frame.inventory_tab._iid_labels[iid])
+        finally:
+            root.destroy()
+
+    @unittest.skipUnless(helpers.have_tk(), "Tk display unavailable")
+    def test_back_to_inputs_leaves_the_wizard_re_enterable(self):
+        import tkinter as tk
+        from types import SimpleNamespace
+
+        from pdi_promoter.gui import review
+
+        run, _model = _diff_model(self.tmp)
+        shown = []
+        state = SimpleNamespace(profile=run.inputs.profile, mode="single",
+                                inputs=run.inputs, run=run, confirmed=True,
+                                diff_viewed=True, findings=list(run.findings),
+                                profiles=[])
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            frame = review.ReviewFrame(
+                root, SimpleNamespace(state=state, show=shown.append))
+            frame.refresh()
+            self.assertEqual(str(frame.back_button.cget("state")), "normal")
+            frame.back_button.invoke()
+            self.assertEqual(shown, ["inputs"])
         finally:
             root.destroy()
 
