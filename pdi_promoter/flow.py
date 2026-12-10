@@ -124,7 +124,7 @@ def _load_target_dictionary(source: SourceDocument, target_path: Path) -> Target
                           for i in range(len(target_doc.scan.artifacts))))
         if not adopts:
             raise
-        return TargetDictionary(target_path, target_doc.kind)
+        return TargetDictionary(target_path, target_doc.kind, source_document=target_doc)
 
 def load_inputs(mode: str, source_path: Path, target_path: Path, profile: Profile,
                 other_profiles: Sequence[Profile] = ()) -> Inputs:
