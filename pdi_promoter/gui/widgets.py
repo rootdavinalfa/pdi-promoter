@@ -16,11 +16,19 @@ _PASSWORD = re.compile(
     r"(?P<key>password\s*[=:]\s*)"
     r"(?:\"[^\"]*\"|'[^']*'|Encrypted \*\*\*|[^\s&;\"]+)",
     re.IGNORECASE)
+# JSON-shaped password (a profile or target dictionary logged as JSON): quoted
+# key, colon, quoted value with escaped quotes allowed. Runs after _ENCRYPTED,
+# which can consume the value's closing quote along with the token, so the
+# closing quote is optional here.
+_JSON_PASSWORD = re.compile(
+    r'(?P<key>"password"\s*:\s*)"(?:[^"\\]|\\.)*"?',
+    re.IGNORECASE)
 
 
 def scrub(text: str) -> str:
     text = _ENCRYPTED.sub("Encrypted ***", text)
-    return _PASSWORD.sub(r"\g<key>***", text)
+    text = _PASSWORD.sub(r"\g<key>***", text)
+    return _JSON_PASSWORD.sub(r'\g<key>"***"', text)
 
 
 class LogPane(ttk.Frame):

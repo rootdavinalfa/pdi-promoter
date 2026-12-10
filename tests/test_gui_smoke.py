@@ -36,6 +36,24 @@ class ScrubTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(gui_widgets.scrub(text), expected)
 
+    def test_json_shaped_credentials(self):
+        # A profile or target dictionary may be logged as JSON.
+        self.assertEqual(gui_widgets.scrub('{"password": "SECRET"}'),
+                         '{"password": "***"}')
+        self.assertEqual(gui_widgets.scrub('  "password": "SECRET",'),
+                         '  "password": "***",')
+        self.assertEqual(gui_widgets.scrub('{"password": "se\\"cret"}'),
+                         '{"password": "***"}')
+        self.assertEqual(gui_widgets.scrub('{"user": "pentaho"}'),
+                         '{"user": "pentaho"}')
+        # _ENCRYPTED runs first and its greedy token match also consumes the
+        # JSON closing quote and brace; the guarantee here is absence only.
+        encrypted = gui_widgets.scrub(
+            '{"password": "Encrypted 2be98afc86aa7f2e4"}')
+        self.assertNotIn("2be98afc", encrypted)
+        self.assertNotIn("Encrypted", encrypted)
+        self.assertIn('"password"', encrypted)
+
 
 class AppStateTest(unittest.TestCase):
     def test_new_inputs_clear_the_previous_run(self):
