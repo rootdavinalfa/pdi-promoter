@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-import getpass
 import json
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from pdi_promoter import document, paths, profiles, settings
 from tests import fixtures, helpers
@@ -17,6 +18,24 @@ class ProfileTest(helpers.TempDirTest):
         self.assertEqual(loaded.name, "dev2uat")
         self.assertEqual(loaded.connection_map, {"A": "B"})
         self.assertEqual(loaded.extra, {"future": {"x": 1}})
+
+    def test_extra_survives_a_second_save(self):
+        profiles.save_profile(
+            profiles.Profile(name="dev2uat", extra={"future": {"x": 1}}), self.tmp)
+        loaded = profiles.load_profile(self.tmp / "dev2uat.json")
+        loaded.connection_map = {"A": "B"}
+        profiles.save_profile(loaded, self.tmp)
+        again = profiles.load_profile(self.tmp / "dev2uat.json")
+        self.assertEqual(again.extra, {"future": {"x": 1}})
+        self.assertEqual(again.connection_map, {"A": "B"})
+
+    def test_null_patterns_stay_none_after_save(self):
+        profiles.save_profile(profiles.Profile(name="a"), self.tmp)
+        saved = json.loads((self.tmp / "a.json").read_text("utf-8"))
+        self.assertIsNone(saved["forbid_patterns"])
+        loaded = profiles.load_profile(self.tmp / "a.json")
+        self.assertIsNone(loaded.forbid_patterns)
+        self.assertEqual(profiles.patterns_for(loaded), paths.DEFAULT_FORBID_PATTERNS)
 
     def test_saving_one_profile_leaves_others_byte_identical(self):
         profiles.save_profile(profiles.Profile(name="dev2uat"), self.tmp)
@@ -98,10 +117,17 @@ class ProfileTest(helpers.TempDirTest):
         self.assertEqual([p.name for p in profiles.list_profiles(self.tmp)],
                          ["dev2uat", "uat2prod"])
 
-    def test_list_profiles_skips_a_legacy_map(self):
-        profiles.save_profile(profiles.Profile(name="dev2uat"), self.tmp)
+    def test_list_profiles_rejects_a_legacy_map(self):
         fixtures.write(self.tmp, "connection_map.json", b'{"A": "B"}')
-        self.assertEqual([p.name for p in profiles.list_profiles(self.tmp)], ["dev2uat"])
+        with self.assertRaises(document.InputError) as cm:
+            profiles.list_profiles(self.tmp)
+        self.assertIn("connection_map.json", str(cm.exception))
+
+    def test_list_profiles_rejects_a_typoed_key(self):
+        fixtures.write(self.tmp, "dev2uat.json", b'{"descripton": "Dev to UAT"}')
+        with self.assertRaises(document.InputError) as cm:
+            profiles.list_profiles(self.tmp)
+        self.assertIn("dev2uat.json", str(cm.exception))
 
     def test_list_profiles_names_a_malformed_file(self):
         fixtures.write(self.tmp, "bad.json", b"{nope")
@@ -129,6 +155,24 @@ class ProfileTest(helpers.TempDirTest):
         with self.assertRaises(document.InputError):
             profiles.delete_profile("dev2uat", self.tmp)
 
+    def test_save_wraps_mkdir_errors(self):
+        with mock.patch.object(Path, "mkdir", side_effect=OSError("denied")):
+            with self.assertRaises(document.InputError) as cm:
+                profiles.save_profile(profiles.Profile(name="dev2uat"), self.tmp / "new")
+        self.assertIn("denied", str(cm.exception))
+
+    def test_save_wraps_write_errors(self):
+        with mock.patch.object(profiles, "atomic_write", side_effect=OSError("denied")):
+            with self.assertRaises(document.InputError) as cm:
+                profiles.save_profile(profiles.Profile(name="dev2uat"), self.tmp)
+        self.assertIn("denied", str(cm.exception))
+
+    def test_delete_wraps_filesystem_errors(self):
+        with mock.patch.object(Path, "unlink", side_effect=OSError("denied")):
+            with self.assertRaises(document.InputError) as cm:
+                profiles.delete_profile("dev2uat", self.tmp)
+        self.assertIn("denied", str(cm.exception))
+
 
 class SettingsTest(helpers.TempDirTest):
     def test_settings_round_trip(self):
@@ -141,7 +185,7 @@ class SettingsTest(helpers.TempDirTest):
         loaded = settings.load_settings(self.tmp)
         self.assertEqual(loaded.mode, "single")
         self.assertIsNone(loaded.last_profile)
-        self.assertEqual(loaded.operator, getpass.getuser())
+        self.assertEqual(loaded.operator, "")
 
     def test_corrupt_settings_raise(self):
         fixtures.write(self.tmp, "settings.json", b"{nope")
@@ -159,6 +203,24 @@ class SettingsTest(helpers.TempDirTest):
         home = self.tmp / "cfg"
         settings.save_settings(settings.Settings(mode="repository"), home)
         self.assertEqual(settings.load_settings(home).mode, "repository")
+
+    def test_save_refuses_an_unknown_mode(self):
+        with self.assertRaises(document.InputError) as cm:
+            settings.save_settings(settings.Settings(mode="singel"), self.tmp)
+        message = str(cm.exception)
+        self.assertIn("singel", message)
+        self.assertIn("single", message)
+        self.assertFalse((self.tmp / "settings.json").exists())
+
+    def test_save_wraps_filesystem_errors(self):
+        with mock.patch.object(Path, "mkdir", side_effect=OSError("no dir")):
+            with self.assertRaises(document.InputError) as cm:
+                settings.save_settings(settings.Settings(), self.tmp / "cfg")
+        self.assertIn("no dir", str(cm.exception))
+        with mock.patch.object(settings, "atomic_write", side_effect=OSError("denied")):
+            with self.assertRaises(document.InputError) as cm:
+                settings.save_settings(settings.Settings(), self.tmp)
+        self.assertIn("denied", str(cm.exception))
 
 
 if __name__ == "__main__":

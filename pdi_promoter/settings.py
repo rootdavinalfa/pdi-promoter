@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import getpass
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import paths
@@ -21,7 +20,7 @@ class Settings:
     last_source_dir: str | None = None
     last_target_dir: str | None = None
     product_dir: str | None = None
-    operator: str = field(default_factory=getpass.getuser)
+    operator: str = ""
 
 
 def load_settings(home: Path | None = None) -> Settings:
@@ -32,12 +31,12 @@ def load_settings(home: Path | None = None) -> Settings:
         return Settings()
     except OSError as exc:
         raise InputError("%s could not be read (%s); check its permissions and try again."
-                         % (path, exc))
+                         % (path, exc)) from exc
     try:
         data = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, ValueError) as exc:
         raise InputError("%s is not valid JSON (%s); delete it to start from defaults."
-                         % (path, exc))
+                         % (path, exc)) from exc
     if not isinstance(data, dict):
         raise InputError("%s must be a JSON object; delete it to start from defaults." % path)
     values = {}
@@ -59,8 +58,19 @@ def load_settings(home: Path | None = None) -> Settings:
 
 
 def save_settings(settings: Settings, home: Path | None = None) -> None:
+    if settings.mode not in MODES:
+        raise InputError("Settings mode %r is not recognized; choose one of %s."
+                         % (settings.mode, ", ".join(MODES)))
     path = paths.settings_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise InputError("The config folder %s could not be created (%s); check its "
+                         "permissions and try again." % (path.parent, exc)) from exc
     data = {key: getattr(settings, key) for key in _FIELDS}
     text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    atomic_write(path, text.encode("utf-8"))
+    try:
+        atomic_write(path, text.encode("utf-8"))
+    except OSError as exc:
+        raise InputError("%s could not be written (%s); check its permissions and try again."
+                         % (path, exc)) from exc

@@ -56,12 +56,12 @@ def _read_json(path: Path) -> dict:
         raise InputError("%s does not exist; pick a saved profile and try again." % path.name)
     except OSError as exc:
         raise InputError("%s could not be read (%s); check its permissions and try again."
-                         % (path.name, exc))
+                         % (path.name, exc)) from exc
     try:
         data = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, ValueError) as exc:
         raise InputError("%s is not valid JSON (%s); open it in an editor and fix it."
-                         % (path.name, exc))
+                         % (path.name, exc)) from exc
     if not isinstance(data, dict):
         raise InputError("%s must be a JSON object of profile fields; fix its top-level value."
                          % path.name)
@@ -137,13 +137,21 @@ def save_profile(profile: Profile, directory: Path) -> Path:
         raise InputError("Profile name %r is not filesystem-safe; use letters, digits, dots, "
                          "underscores or dashes, with no leading dot." % profile.name)
     directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise InputError("The profiles folder %s could not be created (%s); check its "
+                         "permissions and try again." % (directory, exc)) from exc
     data = dict(profile.extra or {})
     for key in _KNOWN_FIELDS:  # known keys always win over stale extras
         data[key] = getattr(profile, key)
     path = directory / ("%s.json" % profile.name)
     text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    atomic_write(path, text.encode("utf-8"))
+    try:
+        atomic_write(path, text.encode("utf-8"))
+    except OSError as exc:
+        raise InputError("%s could not be written (%s); check its permissions and try again."
+                         % (path.name, exc)) from exc
     return path
 
 
@@ -153,10 +161,7 @@ def list_profiles(directory: Path) -> list[Profile]:
         return []
     found = []
     for path in sorted(directory.glob("*.json")):
-        data = _read_json(path)
-        if _is_bare_map(data):  # legacy connection_map.json is not a named route
-            continue
-        found.append(_profile_from_mapping(data, path))
+        found.append(_profile_from_mapping(_read_json(path), path))
     return sorted(found, key=lambda profile: profile.name)
 
 
@@ -188,10 +193,14 @@ def duplicate_profile(src: Profile, new_name: str, directory: Path) -> Profile:
 def delete_profile(name: str, directory: Path) -> None:
     if not is_safe_name(name):
         raise InputError("Profile name %r is not filesystem-safe; pick a saved profile." % name)
+    path = Path(directory) / ("%s.json" % name)
     try:
-        (Path(directory) / ("%s.json" % name)).unlink()
+        path.unlink()
     except FileNotFoundError:
         raise InputError("Profile %r does not exist; refresh the profile list." % name)
+    except OSError as exc:
+        raise InputError("%s could not be deleted (%s); check its permissions and try again."
+                         % (path.name, exc)) from exc
 
 
 def profile_from_legacy(path: Path) -> Profile:
