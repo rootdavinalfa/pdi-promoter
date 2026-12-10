@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from .. import flow, paths, profiles
 from ..document import InputError
 from ..model import Finding
-from . import mapping_table, viewmodels
+from . import changes_tab, diff_pane, inventory_tab, mapping_table, viewmodels
 
 _NO_INPUTS = "Source: (none)    Target: (none)    [environment: ?]"
 
@@ -18,7 +18,7 @@ def _short_hash(text: str) -> str:
 
 
 class ReviewFrame(ttk.Frame):
-    """Mapping, validation and (later) diff/introspection/changes tabs."""
+    """Mapping, validation, diff, introspection and changes tabs."""
 
     def __init__(self, master, app):
         super().__init__(master)
@@ -41,9 +41,15 @@ class ReviewFrame(ttk.Frame):
         self.notebook.pack(side="top", fill="both", expand=True, padx=4, pady=4)
         self._build_mapping_tab()
         self._build_validation_tab()
-        self.notebook.add(self._placeholder("Diff"), text="Diff")
-        self.notebook.add(self._placeholder("Introspection"), text="Introspection")
-        self.notebook.add(self._placeholder("Changes"), text="Changes")
+        self.diff_tab = diff_pane.DiffTab(self.notebook, app=self.app)
+        self.notebook.add(self.diff_tab, text="Diff")
+        self.inventory_tab = inventory_tab.InventoryTab(
+            self.notebook, app=self.app, on_focus_artifact=self._focus_artifact)
+        self.notebook.add(self.inventory_tab, text="Introspection")
+        self.changes_tab = changes_tab.ChangesTab(
+            self.notebook, app=self.app, on_focus_artifact=self._focus_artifact)
+        self.notebook.add(self.changes_tab, text="Changes")
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
     # -- construction -----------------------------------------------------
 
@@ -85,12 +91,6 @@ class ReviewFrame(ttk.Frame):
         scroll.pack(side="right", fill="y")
         self.notebook.add(tab, text="Validation")
 
-    def _placeholder(self, title: str) -> ttk.Frame:
-        frame = ttk.Frame(self.notebook)
-        ttk.Label(frame, text="%s tab is filled in by the review-tabs task."
-                  % title).pack(anchor="nw", padx=8, pady=8)
-        return frame
-
     # -- state ------------------------------------------------------------
 
     def refresh(self) -> None:
@@ -103,6 +103,7 @@ class ReviewFrame(ttk.Frame):
                         self._usage(inputs))
         self.targets.show(getattr(inputs, "target", None))
         self._refresh_validation(state)
+        self._refresh_tabs(state)
         self._refresh_save(profile)
         self._refresh_promote(state)
 
@@ -159,6 +160,32 @@ class ReviewFrame(ttk.Frame):
         self.validation_text.delete("1.0", "end")
         self.validation_text.insert("1.0", "\n".join(lines) if lines else "No findings.")
         self.validation_text.configure(state="disabled")
+
+    def _refresh_tabs(self, state) -> None:
+        run = getattr(state, "run", None) if state is not None else None
+        if run is None:
+            self.diff_tab.show(None)
+            self.inventory_tab.show(None)
+            self.changes_tab.show(())
+            return
+        self.diff_tab.show(run.diff, run.inputs.source, run.plan)
+        self.inventory_tab.show(run.inventory)
+        self.changes_tab.show(run.diff.artifacts)
+
+    def _focus_artifact(self, label: str) -> None:
+        if not label:
+            return
+        self.notebook.select(self.diff_tab)
+        self.diff_tab.show_artifact(label)
+
+    def _on_tab_changed(self, _event=None) -> None:
+        try:
+            selected = self.notebook.select()
+        except tk.TclError:
+            return
+        if selected == str(self.diff_tab):
+            self.diff_tab.mark_viewed()
+            self._refresh_promote(getattr(self.app, "state", None))
 
     def _refresh_save(self, profile) -> None:
         if self.table.model is None or profile is None:
