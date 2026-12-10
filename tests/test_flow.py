@@ -277,7 +277,7 @@ class FlowTest(helpers.TempDirTest):
         run = flow.prepare_run(self.single())
         area = self.tmp / "work" / "source"
         with mock.patch.object(flow.paths, "work_source_dir", return_value=area):
-            for folder in (area, area / "nested"):
+            for folder in (area, area / "nested", area.parent / "SOURCE"):
                 with self.subTest(folder=folder):
                     with self.assertRaises(document.InputError) as caught:
                         flow.write_products(run, folder, "ready_for_target.ktr", "op")

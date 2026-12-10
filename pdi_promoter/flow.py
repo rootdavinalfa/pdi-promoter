@@ -435,11 +435,13 @@ def write_products(run: PreparedRun, product_dir: Path, output_name: str, operat
     inputs = run.inputs
     folder = Path(product_dir)
     # work/source and work/target are inputs; FR-6 and FR-10 both say no output
-    # may ever land in them. resolve() catches "..", symlinks and case aliases.
+    # may ever land in them. resolve() catches ".." and symlinks; casefold also
+    # catches a typed case variant (macOS resolve() preserves the typed case).
     resolved = folder.resolve()
+    chain = [resolved, *resolved.parents]
     for input_dir in (paths.work_source_dir(), paths.work_target_dir()):
         root = input_dir.resolve()
-        if resolved == root or root in resolved.parents:
+        if any(str(node).casefold() == str(root).casefold() for node in chain):
             raise InputError("the product folder is an input area; choose another folder")
     output_name = str(output_name)
     product_names = [output_name]
