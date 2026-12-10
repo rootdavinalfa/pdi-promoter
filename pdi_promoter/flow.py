@@ -4,6 +4,7 @@ import hashlib
 import os
 import tempfile
 from bisect import bisect_left
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Sequence
@@ -433,6 +434,17 @@ def write_products(run: PreparedRun, product_dir: Path, output_name: str, operat
     inputs = run.inputs
     folder = Path(product_dir)
     output_name = str(output_name)
+    product_names = [output_name]
+    if inputs.mode == "repository":
+        product_names += [_INVENTORY_NAME, _CHANGES_NAME]
+    product_names.append(_REPORT_NAME)
+    # The Write screen lets the operator type any name, and a colliding name
+    # would publish the artifact and the report to one path (the report last),
+    # destroying the artifact and making output.sha256 describe absent bytes.
+    duplicates = [name for name, count in Counter(product_names).items() if count > 1]
+    if duplicates:
+        raise InputError("the output name %r is also written by the promotion itself; "
+                         "choose a different name" % duplicates[0])
     intended = folder / output_name
     if _same_path(intended, inputs.source.path) or _same_path(intended, inputs.target.path):
         raise InputError("the product folder would overwrite the input file; "
@@ -443,10 +455,6 @@ def write_products(run: PreparedRun, product_dir: Path, output_name: str, operat
                      inputs.target_mtime_ns, "target")
 
     writer = products.ProductWriter(folder, on_conflict)
-    product_names = [output_name]
-    if inputs.mode == "repository":
-        product_names += [_INVENTORY_NAME, _CHANGES_NAME]
-    product_names.append(_REPORT_NAME)
     try:
         # Resolve every final name first: the report must name the files this
         # run writes, including a keep-both timestamp suffix.

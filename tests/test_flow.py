@@ -210,6 +210,39 @@ class FlowTest(helpers.TempDirTest):
         for name in manifest["products"]:
             self.assertTrue((self.tmp / "build" / name).is_file(), name)
 
+    def test_output_name_colliding_with_a_generated_product_is_refused(self):
+        build = self.tmp / "build"
+        source = fixtures.repo_xml(
+            transformations=[fixtures.trans_xml(
+                name="T1", directory="/d", connections=(("DB", "10.23.30.74"),))])
+        repo_inputs = flow.load_inputs(
+            "repository", fixtures.write(self.tmp, "repo.xml", source),
+            helpers.make_target_file(
+                self.tmp, connections=(("DB", "10.23.20.230"),), name="TR"),
+            profiles.Profile(name="p", connection_map={"DB": "DB"}))
+        runs = [("single", flow.prepare_run(self.single()), "promotion_report.json"),
+                ("repository", flow.prepare_run(repo_inputs), "artifact_inventory.xlsx"),
+                ("repository", flow.prepare_run(repo_inputs), "changes.xlsx"),
+                ("repository", flow.prepare_run(repo_inputs), "promotion_report.json")]
+        for mode, run, name in runs:
+            with self.subTest(mode=mode, name=name):
+                with self.assertRaises(document.InputError) as caught:
+                    flow.write_products(run, build, name, "op")
+                self.assertIn(name, str(caught.exception))
+                self.assertIn("also written by the promotion itself", str(caught.exception))
+                self.assertFalse(build.exists())
+
+    def test_make_run_factory(self):
+        single = helpers.make_run(self.tmp)
+        self.assertEqual(single.inputs.mode, "single")
+        self.assertEqual(flow.promote_blockers(single, True, True), [])
+        repo_dir = self.tmp / "repo"
+        repo_dir.mkdir()
+        repository = helpers.make_run(repo_dir, mode="repository")
+        self.assertEqual(repository.inputs.mode, "repository")
+        self.assertIsNotNone(repository.inventory)
+        self.assertEqual(flow.promote_blockers(repository, True, True), [])
+
     def test_product_folder_cannot_overwrite_the_input(self):
         inputs = self.single()
         run = flow.prepare_run(inputs)
