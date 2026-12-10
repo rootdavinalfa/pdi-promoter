@@ -73,6 +73,30 @@ class RepositoryTest(helpers.TempDirTest):
         with self.assertRaises(model.Cancelled):
             self.prepare(cancel=lambda: True)
 
+    def test_cancel_before_the_call_skips_the_expensive_work(self):
+        with mock.patch.object(rewrite, "plan_document") as planner:
+            with self.assertRaises(model.Cancelled):
+                self.prepare(cancel=lambda: True)
+        planner.assert_not_called()
+
+    def test_zero_artifact_repository_still_honours_cancel(self):
+        data = fixtures.repo_xml()
+        doc = document.load_source(fixtures.write(self.tmp, "empty.xml", data),
+                                   "repository")
+        self.assertEqual(doc.scan.artifacts, [])
+        with self.assertRaises(model.Cancelled):
+            repository.prepare_repository(doc, self.target, {}, cancel=lambda: True)
+
+    def test_repr_hides_the_document_and_its_credentials(self):
+        # The fixture connections carry an "Encrypted ..." password; the whole
+        # document must never reach a log line through the run's repr.
+        text = repr(self.prepare())
+        self.assertNotIn("Encrypted", text)
+        self.assertNotIn("document=", text)
+        self.assertIn("RepositoryRun(", text)
+        self.assertIn("jobs=1", text)
+        self.assertIn("transformations=2", text)
+
     def test_progress_is_throttled_and_ends_at_total(self):
         data = fixtures.repo_xml(transformations=[
             fixtures.trans_xml(name="T%d" % i) for i in range(25)])

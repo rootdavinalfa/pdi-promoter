@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Sequence
 
 from . import diff, introspection, rewrite
@@ -21,7 +21,9 @@ _GROUP_BY = ("artifact", "connection", "directory")
 
 @dataclass
 class RepositoryRun:
-    document: SourceDocument
+    # The document holds the whole export, credentials included; keeping it out
+    # of repr() is what stops a log line from printing 67 MB or a password.
+    document: SourceDocument = field(repr=False)
     plan: rewrite.RewritePlan
     diff: diff.DiffModel
     inventory: introspection.Inventory
@@ -52,6 +54,10 @@ def prepare_repository(document: SourceDocument, target: TargetDictionary,
     if document.size > MAX_INPUT_BYTES:
         raise InputError("export is %s; the safe limit is %s"
                          % (_size_text(document.size), _size_text(MAX_INPUT_BYTES)))
+    # A cancel requested before the call must be noticed before the expensive
+    # work, and a zero-artifact repository must still honour it.
+    if cancel is not None and cancel():
+        raise Cancelled("cancelled by the operator")
     plan = rewrite.plan_document(document, target, mapping)
     model = diff.DiffModel.build(document, plan)
     inventory = introspection.build_inventory(document)
