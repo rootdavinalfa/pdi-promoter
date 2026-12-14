@@ -43,9 +43,10 @@ class RowBuildersTest(helpers.TempDirTest):
 
     def test_inventory_rows_shape(self):
         rows = viewmodels.inventory_rows(_inventory(self.tmp))
-        self.assertEqual(len(rows[0]), 5)
+        self.assertEqual(len(rows[0]), 6)
         self.assertEqual(rows[0][0], "WOOD_RED0_UPLOAD")
-        self.assertEqual(rows[0][2], "conv_wood_red0_reject\nconv_log_job")
+        self.assertEqual(rows[0][1], "transformation")
+        self.assertEqual(rows[0][3], "conv_wood_red0_reject\nconv_log_job")
 
     def test_changes_rows_group_by_connection(self):
         _run, model = _diff_model(self.tmp)
@@ -293,7 +294,7 @@ class InventoryTabTest(helpers.TempDirTest):
             self.assertEqual(len(rows), len(viewmodels.inventory_rows(inventory)) + 1)
             self.assertIn("Termination Name", rows[0])
             # A multi-table cell keeps its embedded newline inside the quoted cell.
-            self.assertEqual(rows[1][2], "conv_wood_red0_reject\nconv_log_job")
+            self.assertEqual(rows[1][3], "conv_wood_red0_reject\nconv_log_job")
             self.assertEqual(path.name, "artifact_inventory_export.csv")
             workbook = tab.export(self.tmp, "xlsx")
             self.assertEqual(workbook.suffix, ".xlsx")

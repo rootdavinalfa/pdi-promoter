@@ -8,10 +8,10 @@ from .. import paths, xlsx
 from ..introspection import Inventory
 from . import viewmodels
 
-_COLUMNS = ("termination", "schedule", "inputs", "outputs", "directory")
-_HEADINGS = ("Termination Name", "Job / Schedule Name", "Table Input",
+_COLUMNS = ("termination", "kind", "schedule", "inputs", "outputs", "directory")
+_HEADINGS = ("Termination Name", "Kind", "Job / Schedule Name", "Table Input",
              "Table Output", "Path")
-_WIDTHS = (40, 40, 50, 50, 60)
+_WIDTHS = (40, 16, 40, 50, 50, 60)
 _CSV_NAME = "artifact_inventory_export.csv"
 _XLSX_NAME = "artifact_inventory_export.xlsx"
 
@@ -129,7 +129,7 @@ class InventoryTab(ttk.Frame):
         self.detail.delete("1.0", "end")
         if values is not None:
             self.detail.insert("1.0", "Table Input:\n%s\n\nTable Output:\n%s"
-                               % (values[2] or "(none)", values[3] or "(none)"))
+                               % (values[3] or "(none)", values[4] or "(none)"))
         self.detail.configure(state="disabled")
 
     def _sort_by(self, column: str) -> None:
