@@ -177,10 +177,12 @@ class XlsxTest(TempDirTest):
         inventory = xlsx.inventory_sheets(
             _inventory(), [], {"scanned": "now"})[0]
         self.assertEqual(inventory.header, [
-            "Termination Name", "Job / Schedule Name",
+            "Termination Name", "Kind", "Job / Schedule Name",
             "Table Input", "Table Output", "Path"])
-        self.assertEqual(inventory.rows[0], ["J1", "J1", "in_a\n${TABLENAME}", "out_a", "/jobs"])
-        self.assertEqual(inventory.rows[1], ["T1", "J1", "", "out_b\nout_c", "/trans"])
+        self.assertEqual(inventory.rows[0],
+                         ["J1", "job", "J1", "in_a\n${TABLENAME}", "out_a", "/jobs"])
+        self.assertEqual(inventory.rows[1],
+                         ["T1", "transformation", "J1", "", "out_b\nout_c", "/trans"])
         self.assertTrue(inventory.freeze)
         self.assertTrue(inventory.autofilter)
 
@@ -290,7 +292,7 @@ class RealExportTest(TempDirTest):
                     ElementTree.fromstring(bundle.read(name))
         self.assertEqual(
             sum(_sheet(path, number).count('tabSelected="1"') for number in range(1, 5)), 1)
-        self.assertIn('<dimension ref="A1:E788"/>', _sheet(path, 1))
+        self.assertIn('<dimension ref="A1:F788"/>', _sheet(path, 1))
         self.assertIn('<dimension ref="A1:E2158"/>', _sheet(path, 2))
         self.assertGreater(path.stat().st_size, 50_000)
 

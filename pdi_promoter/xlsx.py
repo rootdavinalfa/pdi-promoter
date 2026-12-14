@@ -253,7 +253,8 @@ def write_workbook(path: Path, sheets: list[Sheet]) -> None:
 
 
 _INVENTORY_HEADER = [
-    "Termination Name", "Job / Schedule Name", "Table Input", "Table Output", "Path"]
+    "Termination Name", "Kind", "Job / Schedule Name", "Table Input",
+    "Table Output", "Path"]
 _TABLES_HEADER = ["Artifact", "Directory", "Direction", "Table", "Dynamic"]
 _CONNECTIONS_HEADER = [
     "Artifact", "Directory", "Connection", "Server", "Database", "Type", "Used As"]
@@ -265,7 +266,7 @@ _CHANGES_HEADER = [
 
 def inventory_sheets(inventory: Inventory, connections: list[list[str]],
                      summary: dict[str, str]) -> list[Sheet]:
-    rows = [[row.termination_name, row.schedule_name,
+    rows = [[row.termination_name, row.key.kind, row.schedule_name,
              "\n".join(row.inputs), "\n".join(row.outputs), row.directory]
             for row in inventory.rows]
     tables = []
@@ -304,7 +305,7 @@ def inventory_sheets(inventory: Inventory, connections: list[list[str]],
         connection_rows.append([str(cell) for cell in row])
 
     return [
-        Sheet("Inventory", _INVENTORY_HEADER, rows, [40, 40, 50, 50, 60],
+        Sheet("Inventory", _INVENTORY_HEADER, rows, [40, 16, 40, 50, 50, 60],
               freeze=True, autofilter=True),
         Sheet("Tables", _TABLES_HEADER, tables, [40, 40, 10, 50, 8]),
         Sheet("Connections", _CONNECTIONS_HEADER, connection_rows,

@@ -54,10 +54,10 @@ def artifact_rows(model: DiffModel) -> list[tuple[str, str, str, str]]:
     return sorted(rows, key=lambda row: _DIFF_ORDER.get(row[1], len(_DIFF_ORDER)))
 
 
-def inventory_rows(inventory: Inventory) -> list[tuple[str, str, str, str, str]]:
-    """The five FR-7 columns; multi-table cells are newline-separated."""
-    return [(row.termination_name, row.schedule_name, "\n".join(row.inputs),
-             "\n".join(row.outputs), row.directory)
+def inventory_rows(inventory: Inventory) -> list[tuple[str, str, str, str, str, str]]:
+    """The six FR-7 columns; multi-table cells are newline-separated."""
+    return [(row.termination_name, row.key.kind, row.schedule_name,
+             "\n".join(row.inputs), "\n".join(row.outputs), row.directory)
             for row in inventory.rows]
 
 
