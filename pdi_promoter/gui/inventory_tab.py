@@ -69,14 +69,14 @@ class InventoryTab(ttk.Frame):
 
     # -- public interface -------------------------------------------------
 
-    def show(self, inventory: Inventory | None) -> None:
+    def show(self, inventory: Inventory | None,
+             empty_text: str = "No repository inventory (single-file mode).") -> None:
         self.inventory = inventory
         self._sort_column = None
         self._sort_reverse = False
         if inventory is None:
             self._records = []
-            self.summary.configure(
-                text="No repository inventory (single-file mode).")
+            self.summary.configure(text=empty_text)
         else:
             rows = viewmodels.inventory_rows(inventory)
             labels = [row.key.label() for row in inventory.rows]

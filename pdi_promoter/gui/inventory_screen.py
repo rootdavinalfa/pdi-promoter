@@ -7,6 +7,8 @@ from tkinter import filedialog, ttk
 from .. import flow, paths
 from . import inventory_tab
 
+_EMPTY = "No repository export scanned yet."
+
 
 class InventoryScreen(ttk.Frame):
     """Source-only repository inventory: scan one export and send its XLSX.
@@ -40,6 +42,7 @@ class InventoryScreen(ttk.Frame):
         # The standalone export is the four-sheet product workbook, not the
         # review tab's one-sheet "as displayed" workbook.
         self.tab.xlsx_builder = self._write_xlsx
+        self.tab.show(None, empty_text=_EMPTY)
         self.tab.pack(side="top", fill="both", expand=True, pady=(8, 0))
         ttk.Label(self, textvariable=self.status_var, anchor="w").pack(
             fill="x", pady=(4, 0))
@@ -78,11 +81,16 @@ class InventoryScreen(ttk.Frame):
 
     def _scan(self) -> None:
         text = self.path_var.get().strip()
+        self._ticket += 1
+        # The previous file's rows must not stay one click away while this one
+        # loads: Export would attribute A's workbook to B's filename.
+        self.last_scan = None
+        self.tab.show(None, empty_text=_EMPTY)
         if not text:
+            self.scan_button.configure(state="normal")
             self.status_var.set("Choose a repository export first.")
             return
         path = Path(text)
-        self._ticket += 1
         ticket = self._ticket
         self.scan_button.configure(state="disabled")
         self.status_var.set("Scanning %s…" % path.name)
@@ -103,7 +111,7 @@ class InventoryScreen(ttk.Frame):
                 return
             self.scan_button.configure(state="normal")
             self.last_scan = None
-            self.tab.show(None)
+            self.tab.show(None, empty_text=_EMPTY)
             self.status_var.set("Could not scan %s: %s" % (path.name, exc))
             log = getattr(self.app, "log", None)
             if callable(log):
@@ -123,4 +131,6 @@ class InventoryScreen(ttk.Frame):
     def _write_xlsx(self, folder: Path) -> Path:
         if self.last_scan is None:
             raise ValueError("scan a repository export before exporting it")
+        if self.last_scan.source.path != Path(self.path_var.get().strip()):
+            raise ValueError("the path changed since the scan; scan it again")
         return flow.write_inventory(self.last_scan, folder)

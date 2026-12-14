@@ -267,7 +267,7 @@ def write_inventory(scan: SourceInventory, folder: Path) -> Path:
     """The same four-sheet workbook a repository run writes, minus the target."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / "artifact_inventory_export.xlsx"
+    path = folder / "artifact_inventory_repository.xlsx"
     xlsx.write_workbook(path, xlsx.inventory_sheets(
         scan.inventory, [], {"source_sha256": scan.source.sha256}))
     return path
