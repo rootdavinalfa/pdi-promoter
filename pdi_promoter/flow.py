@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Sequence
 
-from . import (gates, matching, paths, products, profiles, report, repository,
-               rewrite, targetdict, xlsx)
+from . import (gates, introspection, matching, paths, products, profiles, report,
+               repository, rewrite, targetdict, xlsx)
 from .diff import ArtifactDiff, DiffModel
 from .document import InputError, SourceDocument, load_source
 from .introspection import Inventory
@@ -60,6 +60,15 @@ class PreparedRun:
     inventory: Inventory | None
     findings: list[Finding]
     started_at: str = ""
+
+
+@dataclass
+class SourceInventory:
+    """A repository export scanned on its own; no target, no mapping."""
+
+    # The document carries every credential in the export, so it stays out of repr().
+    source: SourceDocument = field(repr=False)
+    inventory: Inventory
 
 
 class _HashingSink:
@@ -244,6 +253,24 @@ def _verify_plan(source: SourceDocument, plan: rewrite.RewritePlan) -> list[Find
 
 _MAPPING_CODES = ("unmapped", "missing_target", "source_orphan", "target_orphan",
                   "ambiguous_identity", "cross_profile")
+
+
+def load_inventory(path: Path) -> SourceInventory:
+    """Scan one repository export for the Introspection inventory, target-free."""
+    path = Path(path)
+    _refuse_oversized(path)
+    source = load_source(path, "repository")
+    return SourceInventory(source, introspection.build_inventory(source))
+
+
+def write_inventory(scan: SourceInventory, folder: Path) -> Path:
+    """The same four-sheet workbook a repository run writes, minus the target."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "artifact_inventory_export.xlsx"
+    xlsx.write_workbook(path, xlsx.inventory_sheets(
+        scan.inventory, [], {"source_sha256": scan.source.sha256}))
+    return path
 
 
 def prepare_run(inputs: Inputs, progress: Callable[[int, int, str], None] | None = None,

@@ -23,6 +23,9 @@ class InventoryTab(ttk.Frame):
         super().__init__(master, **kw)
         self.app = app
         self.on_focus_artifact = on_focus_artifact
+        # The standalone inventory screen swaps the one-sheet "as displayed"
+        # workbook for the four-sheet product workbook; Review keeps the default.
+        self.xlsx_builder = None
         self.inventory: Inventory | None = None
         self._records: list[tuple[tuple[str, ...], str]] = []
         self._display: list[tuple[str, ...]] = []
@@ -154,7 +157,10 @@ class InventoryTab(ttk.Frame):
 
     def _export(self, fmt: str) -> None:
         try:
-            path = self.export(self._default_folder(), fmt)
+            if fmt == "xlsx" and self.xlsx_builder is not None:
+                path = self.xlsx_builder(self._default_folder())
+            else:
+                path = self.export(self._default_folder(), fmt)
         except (OSError, ValueError) as exc:
             messagebox.showerror("Export inventory", str(exc), parent=self)
             return

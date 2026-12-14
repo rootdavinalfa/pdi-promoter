@@ -29,6 +29,7 @@ class _Placeholder(ttk.Frame):
 
 class App(tk.Tk):
     SCREENS = {"inputs": "pdi_promoter.gui.inputs:InputsFrame",
+               "inventory": "pdi_promoter.gui.inventory_screen:InventoryScreen",
                "review": "pdi_promoter.gui.review:ReviewFrame",
                "write": "pdi_promoter.gui.write:WriteFrame"}
 
@@ -74,6 +75,8 @@ class App(tk.Tk):
         title_font.configure(size=13, weight="bold")
         ttk.Label(header, text="PDI Promoter", font=title_font).pack(side="left")
         ttk.Label(header, textvariable=self.header_var).pack(side="right")
+        ttk.Button(header, text="Inventory",
+                   command=lambda: self.show("inventory")).pack(side="right", padx=(0, 12))
         ttk.Separator(self).pack(side="top", fill="x")
 
         self.container = ttk.Frame(self)
